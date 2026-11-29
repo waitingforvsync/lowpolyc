@@ -10,9 +10,6 @@
 // fails, and code must carry on without. With threads, threads run on a pool of 16 workers, so at
 // most 16 run at once and rc_thread_make fails past that, and each thread has 4 KiB of
 // thread-local storage.
-//
-// The page heap behind every arena is not thread-safe yet, so only one thread at a time may make,
-// grow or release arenas.
 
 #ifndef RC_THREAD_THREAD_H_
 #define RC_THREAD_THREAD_H_

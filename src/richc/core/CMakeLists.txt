@@ -59,6 +59,7 @@ add_library(richc STATIC
     src/thread/mutex.c
     src/thread/once.c
     src/thread/rwlock.c
+    src/thread/scheduler.c
     src/thread/semaphore.c
     src/thread/thread.c
     src/thread/tls.c
@@ -142,6 +143,7 @@ add_library(richc STATIC
     include/richc/thread/mutex.h
     include/richc/thread/once.h
     include/richc/thread/rwlock.h
+    include/richc/thread/scheduler.h
     include/richc/thread/semaphore.h
     include/richc/thread/spinlock.h
     include/richc/thread/thread.h
