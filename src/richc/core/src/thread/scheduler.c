@@ -23,6 +23,10 @@
 //
 // Every thread running a task has a scratch arena. Workers keep one for good, and any other thread
 // borrows one from a pool for as long as it runs the task.
+//
+// A parallel for is one task, which splits its range evenly into a task per piece, up to a limit,
+// and waits for them, running some itself meanwhile. The pieces live in its scratch, as they all
+// finish before it does.
 
 #include "richc/thread/scheduler.h"
 
@@ -32,6 +36,7 @@
 #include "richc/thread/thread.h"
 
 enum {
+    RC_SCHEDULER_PIECES_PER_THREAD = 4,   // for a parallel for left to size its own pieces
     RC_SCHEDULER_DEFAULT_SLOTS = 4096,
     RC_SCHEDULER_FEWEST_SLOTS = 16,   // the first chunk is never smaller
     RC_SCHEDULER_CHUNKS = 32
@@ -81,6 +86,7 @@ typedef uint32_t rc_scheduler_pick(const void *ctx);
 typedef struct rc_scheduler {
     rc_arena *arena;
     rc_span_thread workers;
+    uint32_t started_workers;   // those of them that would start
     uint32_t chunk_shift;   // the first chunk holds 2^chunk_shift slots
     uint64_t gen_base;      // every slot's first generation, for this init
     bool is_running;
@@ -619,6 +625,8 @@ static bool rc_scheduler_start_workers(void)
         started += rc_thread_is_valid(worker) ? 1u : 0u;
     }
 
+    // Nothing reads this before init returns
+    rc_sched.started_workers = started;
     return started == rc_sched.workers.num;
 }
 
@@ -915,4 +923,129 @@ rc_arena *rc_task_scratch(void)
     RC_ASSERT(rc_scheduler_thread_scratch);
 
     return &rc_scheduler_thread_scratch->arena;
+}
+
+
+// ---- parallel for ----
+
+// A parallel for's range, as the task that splits it holds it, in the arena it was given.
+typedef struct rc_task_range {
+    rc_task_range_fn *fn;
+    void *ctx;
+    uint32_t count;
+    uint32_t grain;
+} rc_task_range;
+
+// One piece of a parallel for's range, in the scratch of the task that split it, which waits for
+// the piece and so outlives it, as does the range itself.
+typedef struct rc_task_piece {
+    const rc_task_range *range;
+    uint32_t begin;
+    uint32_t end;
+} rc_task_piece;
+
+
+static void rc_scheduler_run_piece(void *ctx)
+{
+    const rc_task_piece *piece = ctx;
+
+    piece->range->fn(piece->range->ctx, piece->begin, piece->end);
+}
+
+
+// How many pieces a range of count, which is not 0, splits into: as many of grain elements as
+// fit, or with grain 0, a few for each worker and one more thread; but at least 1, and never more
+// than there are elements or RC_SCHEDULER_MAX_PIECES.
+static uint32_t rc_scheduler_piece_count(uint32_t count, uint32_t grain)
+{
+    uint32_t wanted = grain != 0 ? count / grain : (rc_sched.started_workers + 1) * RC_SCHEDULER_PIECES_PER_THREAD;
+    uint32_t at_least_one = wanted != 0 ? wanted : 1;
+    uint32_t at_most_count = at_least_one < count ? at_least_one : count;
+
+    return at_most_count < RC_SCHEDULER_MAX_PIECES ? at_most_count : RC_SCHEDULER_MAX_PIECES;
+}
+
+
+// Start a task for piece index of the range split evenly into pieces, keeping it in scratch.
+// Neighbours differ in size by at most one element.
+static rc_future rc_scheduler_start_piece(const rc_task_range *range, uint32_t index, uint32_t pieces, rc_arena *scratch)
+{
+    rc_task_piece *piece = rc_arena_alloc(scratch, sizeof(*piece));
+
+    *piece = (rc_task_piece) {
+        .range = range,
+        .begin = (uint32_t)((uint64_t)index * range->count / pieces),
+        .end = (uint32_t)((uint64_t)(index + 1) * range->count / pieces)
+    };
+    return rc_task_run(rc_scheduler_run_piece, piece, scratch);
+}
+
+
+// Start a task for each piece of range, keeping their futures in scratch.
+static rc_span_future rc_scheduler_start_pieces(const rc_task_range *range, rc_arena *scratch)
+{
+    rc_span_future pieces = rc_span_future_make(rc_scheduler_piece_count(range->count, range->grain), scratch);
+
+    for (uint32_t i = 0; i < pieces.num; i++) {
+        rc_span_future_set(pieces, i, rc_scheduler_start_piece(range, i, pieces.num, scratch));
+    }
+
+    return pieces;
+}
+
+
+// Wait for every one of pieces, running them meanwhile.
+static void rc_scheduler_wait_for_pieces(rc_span_future pieces)
+{
+    for (uint32_t i = 0; i < pieces.num; i++) {
+        rc_future_wait(rc_span_future_get(pieces, i));
+    }
+}
+
+
+// What a parallel for runs. An empty range has no pieces, though its future has still waited for
+// whatever it came after.
+static void rc_scheduler_split_range(void *ctx)
+{
+    const rc_task_range *range = ctx;
+
+    if (range->count != 0) {
+        rc_scheduler_wait_for_pieces(rc_scheduler_start_pieces(range, rc_task_scratch()));
+    }
+}
+
+
+static rc_task_range *rc_scheduler_new_range(rc_task_range_fn *fn, void *ctx, uint32_t count, uint32_t grain, rc_arena *arena)
+{
+    rc_task_range *range = rc_arena_alloc(arena, sizeof(*range));
+
+    *range = (rc_task_range) {.fn = fn, .ctx = ctx, .count = count, .grain = grain};
+    return range;
+}
+
+
+rc_future rc_task_parallel_for(rc_task_range_fn *fn, void *ctx, uint32_t count, uint32_t grain, rc_arena *arena)
+{
+    RC_ASSERT(fn);
+    RC_ASSERT(arena);
+    RC_ASSERT(rc_sched.is_running);
+
+    // Nothing to run and nothing to wait for
+    if (count == 0) {
+        return (rc_future) {0};
+    }
+
+    return rc_task_parallel_for_after(fn, ctx, count, grain, (rc_view_future) {0}, arena);
+}
+
+
+rc_future rc_task_parallel_for_after(rc_task_range_fn *fn, void *ctx, uint32_t count, uint32_t grain, rc_view_future after,
+                                     rc_arena *arena)
+{
+    RC_ASSERT(fn);
+    RC_ASSERT(arena);
+    RC_ASSERT(rc_sched.is_running);
+    RC_ASSERT(rc_scheduler_is_after_valid(after));
+
+    return rc_scheduler_start_task(rc_scheduler_split_range, rc_scheduler_new_range(fn, ctx, count, grain, arena), NULL, after, arena);
 }

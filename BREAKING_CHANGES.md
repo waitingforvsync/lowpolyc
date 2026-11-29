@@ -696,6 +696,7 @@ as ready for good once its task has finished.
 | `rc_scheduler_wait(s, task)` | `rc_future_wait(f)` | |
 | `rc_scheduler_wait_all(s)` | none | wait for the futures, or deinit |
 | none | `rc_future_is_ready(f)`, `rc_scheduler_help()` | |
+| none | `rc_task_parallel_for(fn, ctx, count, grain, arena)`, `rc_task_parallel_for_after` | runs `fn(ctx, begin, end)` over pieces of a range, returning a future |
 | `RC_TASK_RESULT_SIZE`, `rc_task_context_result` | none | results go in the task's arena, up to 4 GiB and aligned to their type |
 | `richc/template/future.h` | `richc/thread/future.template.h` | still `RC_FUTURE_TYPE` and `RC_FUTURE_NAME` |
 | `rc_scheduler_run_<name>(s, fn, ctx, out)` | `rc_task_<name>_run(fn, ctx, arena)`, `_run_after`, `_run_after_multiple` | `fn` is an `rc_task_<name>_fn`, `T fn(void *ctx)`; there is no `out`, as the result goes in `arena` |

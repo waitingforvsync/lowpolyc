@@ -114,8 +114,32 @@ bool rc_future_is_ready(rc_future f);
 void rc_future_wait(rc_future f);
 
 // The arena for the running task's temporary allocations, which goes back to where it was once the
-// task returns. Only for calling from a task.
+// task returns. Only for calling from a task, and never to reset, or restore to a mark from before
+// the task began, as the tasks it runs stacked on keep their own allocations there.
 rc_arena *rc_task_scratch(void);
+
+// ---- parallel for ----
+
+enum {
+    RC_SCHEDULER_MAX_PIECES = 1 << 16   // the most pieces a parallel for splits its range into
+};
+
+// What a parallel for runs on each piece of its range: the elements [begin, end). Each piece is a
+// task, so it may use rc_task_scratch, and waits by the same rule as any task.
+typedef void rc_task_range_fn(void *ctx, uint32_t begin, uint32_t end);
+
+// Run fn over [0, count), split evenly into pieces of at least grain elements and fewer than twice
+// that, or with grain 0, into a few for each worker and one more thread, and never more than
+// RC_SCHEDULER_MAX_PIECES. Returns at once with a future that is ready once every piece has run,
+// on any thread, at once and in any order; with count 0, that is {0}. arena holds the range, and
+// it and ctx must outlive the parallel for. A task may wait for a parallel for it started.
+// The scheduler must be set up.
+rc_future rc_task_parallel_for(rc_task_range_fn *fn, void *ctx, uint32_t count, uint32_t grain, rc_arena *arena);
+
+// Like rc_task_parallel_for, but only once every one of after's tasks has finished, which its
+// future waits for even when count is 0. So waiting for it is waiting for after too.
+rc_future rc_task_parallel_for_after(rc_task_range_fn *fn, void *ctx, uint32_t count, uint32_t grain, rc_view_future after,
+                                     rc_arena *arena);
 
 // ---- for future.template.h ----
 

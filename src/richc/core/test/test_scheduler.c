@@ -1795,3 +1795,442 @@ RC_TEST_THREADS(scheduler, tasks_can_follow_ones_that_finish_while_they_start, f
         }
     }
 }
+
+
+// ---- parallel for ----
+
+enum {
+    NESTED_OUTER = 8,
+    NESTED_INNER = 100,
+    COMPANY_PIECES = 8
+};
+
+// A range's size and grain, for a parallel for to cover.
+typedef struct range_case {
+    uint32_t count;
+    uint32_t grain;
+} range_case;
+
+static const range_case range_cases[] = {
+    {.count = 1, .grain = 0},
+    {.count = 7, .grain = 0},
+    {.count = 1000, .grain = 0},
+    {.count = 100003, .grain = 0},
+    {.count = 1000, .grain = 1},
+    {.count = 1000, .grain = 64},
+    {.count = 1000, .grain = 1000},
+    {.count = 1000, .grain = 5000},
+    {.count = 100000, .grain = 10},
+    {.count = 1000000, .grain = 1}
+};
+
+// What a parallel for's pieces saw: how often each element was visited, how many pieces there
+// were, the smallest and biggest, where they began and ended, and how many ran before what the
+// parallel for came after had finished.
+typedef struct range_marks {
+    rc_span_u8 visits;
+    rc_view_future before;
+    uint32_t count;
+    rc_atomic_u32 pieces;
+    rc_atomic_u32 smallest;
+    rc_atomic_u32 biggest;
+    rc_atomic_u32 starting_at_0;
+    rc_atomic_u32 ending_at_count;
+    rc_atomic_u64 covered;
+    rc_atomic_u32 early_pieces;
+} range_marks;
+
+
+// Marks for a range of count, visiting elements in visits, if it is not empty.
+static range_marks make_marks(uint32_t count, rc_span_u8 visits, rc_view_future before)
+{
+    return (range_marks) {
+        .visits = visits,
+        .before = before,
+        .count = count,
+        .smallest = rc_atomic_u32_make(UINT32_MAX)
+    };
+}
+
+
+// Record value in least, if it is the least yet.
+static void note_least(rc_atomic_u32 *least, uint32_t value)
+{
+    uint32_t seen = rc_atomic_u32_load(least, RC_MEMORY_ORDER_RELAXED);
+
+    while (seen > value) {
+        seen = rc_atomic_u32_compare_exchange(least, seen, value, RC_MEMORY_ORDER_RELAXED);
+    }
+}
+
+
+// Count a visit to each element of visits from begin up to end.
+static void visit_range(rc_span_u8 visits, uint32_t begin, uint32_t end)
+{
+    for (uint32_t i = begin; i < end; i++) {
+        rc_span_u8_set(visits, i, (uint8_t)(rc_span_u8_get(visits, i) + 1));
+    }
+}
+
+
+static void mark_range(void *ctx, uint32_t begin, uint32_t end)
+{
+    range_marks *marks = ctx;
+    uint32_t size = end - begin;
+
+    if (!rc_span_u8_is_empty(marks->visits)) {
+        visit_range(marks->visits, begin, end);
+    }
+
+    (void)rc_atomic_u32_fetch_add(&marks->pieces, 1, RC_MEMORY_ORDER_RELAXED);
+    (void)rc_atomic_u32_fetch_add(&marks->starting_at_0, begin == 0 ? 1u : 0u, RC_MEMORY_ORDER_RELAXED);
+    (void)rc_atomic_u32_fetch_add(&marks->ending_at_count, end == marks->count ? 1u : 0u, RC_MEMORY_ORDER_RELAXED);
+    (void)rc_atomic_u64_fetch_add(&marks->covered, size, RC_MEMORY_ORDER_RELAXED);
+    note_least(&marks->smallest, size);
+    note_depth(&marks->biggest, size);
+    if (!all_ready(marks->before)) {
+        (void)rc_atomic_u32_fetch_add(&marks->early_pieces, 1, RC_MEMORY_ORDER_RELAXED);
+    }
+}
+
+
+// How many pieces a range of count makes with grain, which is not 0: as many of grain as fit, but
+// at least one, and never more than there are elements or RC_SCHEDULER_MAX_PIECES.
+static uint32_t pieces_for(uint32_t count, uint32_t grain)
+{
+    uint32_t fit = count / grain;
+    uint32_t at_least_one = fit != 0 ? fit : 1;
+
+    return at_least_one < RC_SCHEDULER_MAX_PIECES ? at_least_one : RC_SCHEDULER_MAX_PIECES;
+}
+
+
+// Check that the pieces marks recorded cover a range of count, split evenly with grain.
+static void check_the_pieces(const range_marks *marks, uint32_t count, uint32_t grain)
+{
+    uint32_t pieces = rc_atomic_u32_load(&marks->pieces, RC_MEMORY_ORDER_RELAXED);
+    uint32_t smallest = rc_atomic_u32_load(&marks->smallest, RC_MEMORY_ORDER_RELAXED);
+    uint32_t biggest = rc_atomic_u32_load(&marks->biggest, RC_MEMORY_ORDER_RELAXED);
+
+    RC_CHECK(rc_atomic_u64_load(&marks->covered, RC_MEMORY_ORDER_RELAXED), ==, (uint64_t)count);
+    RC_CHECK(rc_atomic_u32_load(&marks->starting_at_0, RC_MEMORY_ORDER_RELAXED), ==, 1u);
+    RC_CHECK(rc_atomic_u32_load(&marks->ending_at_count, RC_MEMORY_ORDER_RELAXED), ==, 1u);
+    RC_CHECK(biggest - smallest, <=, 1u);
+    RC_CHECK(smallest, >=, 1u);
+    if (grain != 0) {
+        RC_CHECK(pieces, ==, pieces_for(count, grain));
+    }
+
+    // Pieces hold at least grain, and less than twice that unless the limit on pieces made them big
+    if (grain != 0 && count >= grain && pieces < RC_SCHEDULER_MAX_PIECES) {
+        RC_CHECK(smallest, >=, grain);
+        RC_CHECK((uint64_t)biggest, <, 2 * (uint64_t)grain);
+    }
+
+    // Left to size its own pieces, it splits a big range
+    if (grain == 0 && count >= 1000) {
+        RC_CHECK(pieces, >=, 2u);
+    }
+}
+
+
+// Cover a range, and see every element visited exactly once, in pieces of the right sizes.
+static void check_a_range(range_case range, rc_arena *tasks)
+{
+    range_marks marks = make_marks(range.count, rc_span_u8_make_zero(range.count, tasks), (rc_view_future) {0});
+    bool finished = finishes(rc_task_parallel_for(mark_range, &marks, range.count, range.grain, tasks));
+
+    RC_CHECK_TRUE(finished);
+    RC_CHECK_TRUE(all_bytes(marks.visits, 1));
+    check_the_pieces(&marks, range.count, range.grain);
+}
+
+
+static void check_every_range(rc_arena *tasks)
+{
+    for (uint32_t i = 0; i < RC_COUNT(range_cases); i++) {
+        check_a_range(range_cases[i], tasks);
+    }
+}
+
+
+RC_TEST_STEP(scheduler, a_parallel_for_visits_every_element_once_in_even_pieces, fix)
+{
+    for_each_thread_count(0, check_every_range, fix);
+}
+
+
+static const range_case huge_cases[] = {
+    {.count = UINT32_MAX, .grain = UINT32_MAX},
+    {.count = UINT32_MAX, .grain = UINT32_MAX - 1},
+    {.count = UINT32_MAX, .grain = 1u << 31},
+    {.count = UINT32_MAX, .grain = 0},
+    {.count = UINT32_MAX - 1, .grain = 7}
+};
+
+
+// Ranges as big as there are, whose pieces only record where they are, without visiting anything.
+static void check_huge_ranges(rc_arena *tasks)
+{
+    for (uint32_t i = 0; i < RC_COUNT(huge_cases); i++) {
+        range_marks marks = make_marks(huge_cases[i].count, (rc_span_u8) {0}, (rc_view_future) {0});
+
+        RC_CHECK_TRUE(finishes(rc_task_parallel_for(mark_range, &marks, huge_cases[i].count, huge_cases[i].grain, tasks)));
+        check_the_pieces(&marks, huge_cases[i].count, huge_cases[i].grain);
+    }
+}
+
+
+RC_TEST_STEP(scheduler, a_parallel_for_splits_the_biggest_ranges, fix)
+{
+    for_each_thread_count(0, check_huge_ranges, fix);
+}
+
+
+static void check_a_parallel_for_of_nothing(rc_arena *tasks)
+{
+    range_marks marks = make_marks(0, (rc_span_u8) {0}, (rc_view_future) {0});
+    rc_future f = rc_task_parallel_for(mark_range, &marks, 0, 0, tasks);
+
+    RC_CHECK_TRUE(rc_future_is_ready(f));
+    RC_CHECK_FALSE(rc_scheduler_help());
+    RC_CHECK(rc_atomic_u32_load(&marks.pieces, RC_MEMORY_ORDER_RELAXED), ==, 0u);
+}
+
+
+RC_TEST_STEP(scheduler, a_parallel_for_of_nothing_is_ready_at_once, fix)
+{
+    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    check_a_parallel_for_of_nothing(&fix->tasks);
+    stop_scheduler();
+}
+
+
+// A parallel for after a list of a finished task, two pending ones and {0}, which must run no piece
+// until both pending ones have.
+static void check_a_parallel_for_after_a_mixed_list(rc_arena *tasks)
+{
+    rc_atomic_u32 count = {0};
+    rc_future done = finished_task(&count, tasks);
+    rc_future first = rc_task_run(count_one, &count, tasks);
+    rc_future second = rc_task_run(count_one, &count, tasks);
+    rc_view_future before = RC_FUTURES(done, first, {0}, second);
+    range_marks marks = make_marks(1000, rc_span_u8_make_zero(1000, tasks), before);
+    rc_future after = rc_task_parallel_for_after(mark_range, &marks, 1000, 10, before, tasks);
+
+    RC_CHECK_TRUE(rc_scheduler_help());
+    RC_CHECK_TRUE(rc_scheduler_help());
+    RC_CHECK(rc_atomic_u32_load(&marks.pieces, RC_MEMORY_ORDER_RELAXED), ==, 0u);
+    RC_CHECK_FALSE(rc_future_is_ready(after));
+    RC_CHECK_TRUE(finishes(after));
+    RC_CHECK(rc_atomic_u32_load(&marks.early_pieces, RC_MEMORY_ORDER_RELAXED), ==, 0u);
+    RC_CHECK_TRUE(all_bytes(marks.visits, 1));
+}
+
+
+RC_TEST_STEP(scheduler, a_parallel_for_waits_for_everything_it_comes_after, fix)
+{
+    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    check_a_parallel_for_after_a_mixed_list(&fix->tasks);
+    stop_scheduler();
+}
+
+
+// A parallel for after a gated task a worker is running, which must not start a piece until the
+// gate opens.
+static void check_a_parallel_for_waits_for_a_running_task(rc_arena *tasks)
+{
+    rc_atomic_u32 count = {0};
+    rc_future gated = rc_task_run(count_one_once_open, &count, tasks);
+    rc_view_future before = RC_FUTURES(gated);
+    range_marks marks = make_marks(1000, rc_span_u8_make_zero(1000, tasks), before);
+    rc_future after = rc_task_parallel_for_after(mark_range, &marks, 1000, 10, before, tasks);
+
+    // A piece run too early would most likely have run in this time
+    rc_thread_sleep_ns(10000000u);
+    RC_CHECK(rc_atomic_u32_load(&marks.pieces, RC_MEMORY_ORDER_RELAXED), ==, 0u);
+    rc_atomic_bool_store(&gate_open, true, RC_MEMORY_ORDER_RELEASE);
+    RC_CHECK_TRUE(finishes(after));
+    RC_CHECK(rc_atomic_u32_load(&marks.early_pieces, RC_MEMORY_ORDER_RELAXED), ==, 0u);
+    RC_CHECK_TRUE(all_bytes(marks.visits, 1));
+}
+
+
+RC_TEST_THREADS(scheduler, a_parallel_for_waits_for_a_task_still_running, fix)
+{
+    start_scheduler(&fix->arena, 3, 0);
+    check_a_parallel_for_waits_for_a_running_task(&fix->tasks);
+    stop_scheduler();
+}
+
+
+// A parallel for of nothing after a pending task, whose future must still wait for it.
+static void check_an_empty_parallel_for_still_waits(rc_arena *tasks)
+{
+    rc_atomic_u32 count = {0};
+    rc_future first = rc_task_run(count_one, &count, tasks);
+    range_marks marks = make_marks(0, (rc_span_u8) {0}, RC_FUTURES(first));
+    rc_future empty = rc_task_parallel_for_after(mark_range, &marks, 0, 0, marks.before, tasks);
+
+    RC_CHECK_FALSE(rc_future_is_ready(empty));
+    RC_CHECK_TRUE(rc_scheduler_help());
+    RC_CHECK_FALSE(rc_future_is_ready(empty));
+    RC_CHECK_TRUE(rc_scheduler_help());
+    RC_CHECK_TRUE(rc_future_is_ready(empty));
+    RC_CHECK_FALSE(rc_scheduler_help());
+    RC_CHECK(rc_atomic_u32_load(&marks.pieces, RC_MEMORY_ORDER_RELAXED), ==, 0u);
+}
+
+
+RC_TEST_STEP(scheduler, an_empty_parallel_for_still_waits_for_what_it_comes_after, fix)
+{
+    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    check_an_empty_parallel_for_still_waits(&fix->tasks);
+    stop_scheduler();
+}
+
+
+// Two spans, the second filled from the first by a parallel for after the one that filled it.
+typedef struct chained_spans {
+    rc_span_u32 first;
+    rc_span_u32 second;
+} chained_spans;
+
+
+static void fill_first(void *ctx, uint32_t begin, uint32_t end)
+{
+    const chained_spans *spans = ctx;
+
+    for (uint32_t i = begin; i < end; i++) {
+        rc_span_u32_set(spans->first, i, i * 3);
+    }
+}
+
+
+static void fill_second(void *ctx, uint32_t begin, uint32_t end)
+{
+    const chained_spans *spans = ctx;
+
+    for (uint32_t i = begin; i < end; i++) {
+        rc_span_u32_set(spans->second, i, rc_span_u32_get(spans->first, i) + 1);
+    }
+}
+
+
+// Whether second holds what fill_second makes, given fill_first.
+static bool is_chained(rc_span_u32 second)
+{
+    for (uint32_t i = 0; i < second.num; i++) {
+        if (rc_span_u32_get(second, i) != i * 3 + 1) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+
+static void check_parallel_fors_in_a_chain(rc_arena *tasks)
+{
+    chained_spans spans = {.first = rc_span_u32_make_zero(MANY_TASKS, tasks), .second = rc_span_u32_make_zero(MANY_TASKS, tasks)};
+    rc_future first = rc_task_parallel_for(fill_first, &spans, MANY_TASKS, 16, tasks);
+    rc_future second = rc_task_parallel_for_after(fill_second, &spans, MANY_TASKS, 16, RC_FUTURES(first), tasks);
+
+    RC_CHECK_TRUE(finishes(second));
+    RC_CHECK_TRUE(is_chained(spans.second));
+}
+
+
+RC_TEST_STEP(scheduler, parallel_fors_can_follow_one_another, fix)
+{
+    for_each_thread_count(0, check_parallel_fors_in_a_chain, fix);
+}
+
+
+// Each piece of an outer parallel for runs an inner one over its own part of the visits and waits.
+static void visit_inner(void *ctx, uint32_t begin, uint32_t end)
+{
+    visit_range(*(const rc_span_u8 *)ctx, begin, end);
+}
+
+
+static void run_inner(void *ctx, uint32_t begin, uint32_t end)
+{
+    const rc_span_u8 *visits = ctx;
+
+    for (uint32_t i = begin; i < end; i++) {
+        rc_span_u8 *part = rc_arena_alloc(rc_task_scratch(), sizeof(*part));
+
+        *part = rc_span_u8_subspan(*visits, i * NESTED_INNER, (i + 1) * NESTED_INNER);
+        rc_future_wait(rc_task_parallel_for(visit_inner, part, NESTED_INNER, 7, rc_task_scratch()));
+    }
+}
+
+
+static void check_nested_parallel_fors(rc_arena *tasks)
+{
+    rc_span_u8 visits = rc_span_u8_make_zero(NESTED_OUTER * NESTED_INNER, tasks);
+
+    RC_CHECK_TRUE(finishes(rc_task_parallel_for(run_inner, &visits, NESTED_OUTER, 1, tasks)));
+    RC_CHECK_TRUE(all_bytes(visits, 1));
+}
+
+
+RC_TEST_STEP(scheduler, a_parallel_for_can_run_inside_another, fix)
+{
+    for_each_thread_count(0, check_nested_parallel_fors, fix);
+}
+
+
+// Pieces that each wait, up to our patience, for another to be running at the same time, until one
+// has seen it, and count those that did. A splitter that ran every piece itself would leave each
+// alone.
+typedef struct company {
+    rc_atomic_u32 running;
+    rc_atomic_u32 saw_company;
+} company;
+
+
+// Whether a piece has another running alongside it, or one has already seen that.
+static bool has_company(company *pieces)
+{
+    return rc_atomic_u32_load(&pieces->running, RC_MEMORY_ORDER_SEQ_CST) >= 2 ||
+        rc_atomic_u32_load(&pieces->saw_company, RC_MEMORY_ORDER_SEQ_CST) != 0;
+}
+
+
+static void wait_for_company(void *ctx, uint32_t begin, uint32_t end)
+{
+    company *pieces = ctx;
+    uint64_t start = rc_time_now_ns();
+
+    (void)begin;
+    (void)end;
+    (void)rc_atomic_u32_fetch_add(&pieces->running, 1, RC_MEMORY_ORDER_SEQ_CST);
+    while (!has_company(pieces) && rc_time_now_ns() - start < patience_ns) {
+        rc_thread_yield();
+    }
+
+    if (rc_atomic_u32_load(&pieces->running, RC_MEMORY_ORDER_SEQ_CST) >= 2) {
+        (void)rc_atomic_u32_fetch_add(&pieces->saw_company, 1, RC_MEMORY_ORDER_SEQ_CST);
+    }
+
+    (void)rc_atomic_u32_fetch_sub(&pieces->running, 1, RC_MEMORY_ORDER_SEQ_CST);
+}
+
+
+static void check_pieces_run_at_once(rc_arena *tasks)
+{
+    company pieces = {0};
+
+    RC_CHECK_TRUE(finishes(rc_task_parallel_for(wait_for_company, &pieces, COMPANY_PIECES, 1, tasks)));
+    RC_CHECK(rc_atomic_u32_load(&pieces.saw_company, RC_MEMORY_ORDER_RELAXED), >=, 1u);
+}
+
+
+RC_TEST_THREADS(scheduler, a_parallel_for_runs_pieces_on_several_threads_at_once, fix)
+{
+    start_scheduler(&fix->arena, 3, 0);
+    check_pieces_run_at_once(&fix->tasks);
+    stop_scheduler();
+}
