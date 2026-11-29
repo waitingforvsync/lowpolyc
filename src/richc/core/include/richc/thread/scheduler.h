@@ -5,9 +5,9 @@
 // future says when it has finished.
 //
 // A future is a small value: copy it, keep it, read it as often as you like, and never release it.
-// It names a slot in the scheduler's table and a 64-bit generation, which no slot reaches twice,
-// even across rc_scheduler_deinit and a later init. So once its task has finished, every copy of a
-// future reads as ready for good. {0} is always ready.
+// It names a slot in the scheduler's table and a 64-bit generation, and generations only ever go
+// up, even across rc_scheduler_deinit and a later init. So once its task has finished, every copy
+// of a future reads as ready for good. {0} is always ready.
 //
 // Starting a task never runs another or waits, so it is fine with any lock held. Waiting is the
 // opposite: rc_future_wait, rc_scheduler_help and rc_scheduler_deinit run other tasks on the
@@ -15,18 +15,23 @@
 // nothing to run sleeps, apart from a page's main thread on wasm, which spins. With no workers, as
 // on wasm without threads, tasks run only on threads that wait, help or deinit.
 //
-// Workers, and threads that help, take the task that has been waiting to run the longest. A thread
-// waiting for a future runs that future's task first if nobody has started it, and otherwise the
-// newest task, which is most likely one its own task started. Tasks run inside a wait are stacked
-// on the task waiting, so a task should wait only for tasks it started, directly or through those,
-// and for futures that are ready already. Waiting for anything else, a sibling say, can leave a
-// task stuck beneath one that is waiting for it.
+// A task can be started after others, which makes any graph of tasks without cycles: it is ready
+// to run once every one of them has finished. Each task is given an arena, which holds a link for
+// each future it comes after that had not finished, so the arena must outlive the task: no reset,
+// release or restore to an earlier mark while it is pending. Only the thread starting a task
+// allocates from its arena, so a plain rc_arena serves any number of tasks from one thread;
+// threads sharing one need an rc_arena_ts, locked around the call.
+// A task's context must outlive it too.
 //
-// Each task is given an arena, for what it needs kept while it is pending. Nothing needs any yet,
-// but the arena must outlive the task all the same: no reset, release or restore to an earlier
-// mark while it is pending. Only the thread starting a task allocates from its arena, so a plain
-// rc_arena serves any number of tasks from one thread; threads sharing one need an rc_arena_ts,
-// locked around the call. A task's context must outlive it too.
+// Workers, and threads that help, take the task that has been ready to run the longest. A thread
+// waiting for a future runs that future's task first, if it is ready to run and nobody has begun
+// it, and otherwise the newest task ready to run, which is most likely one its own task started.
+// So a wait for a task that is itself waiting for old ones may run a good deal of newer work
+// first. Tasks run inside a wait are stacked on the task waiting, which can never finish while one
+// above it waits for it. So a task should wait only for futures that are ready already, such as
+// those of the tasks it came after, and for tasks it started, directly or through those, that come
+// after nothing but more of the same. Waiting for anything else, a sibling or a task that comes
+// after one, can leave a task stuck beneath one waiting for it.
 
 #ifndef RC_THREAD_SCHEDULER_H_
 #define RC_THREAD_SCHEDULER_H_
@@ -74,11 +79,31 @@ typedef struct rc_future {
 #define RC_ARRAY_NAME future
 #include "richc/array.template.h"   // rc_view_future, rc_span_future, rc_array_future
 
+// A view of the futures listed, one or more, for passing straight to rc_task_run_after_multiple,
+// in a function. The list lasts only as long as the block it is made in, so one made in the body
+// of an if or a loop is gone after it. The futures are named twice but worked out once, as the
+// second time they are only measured.
+#define RC_FUTURES(...) \
+    ((rc_view_future) { \
+        .data = (const rc_future[]) {__VA_ARGS__}, \
+        .num = RC_COUNT(((rc_future[]) {__VA_ARGS__})) \
+    })
+
 // What a task runs.
 typedef void rc_task_fn(void *ctx);
 
 // Start fn(ctx), returning its future at once. The scheduler must be set up.
 rc_future rc_task_run(rc_task_fn *fn, void *ctx, rc_arena *arena);
+
+// Start fn(ctx) to run once after's task has finished, returning its future at once. after may be
+// ready already, or {0}. The scheduler must be set up.
+rc_future rc_task_run_after(rc_task_fn *fn, void *ctx, rc_future after, rc_arena *arena);
+
+// Start fn(ctx) to run once every one of after's tasks has finished, returning its future at once.
+// after, which is read only during the call, may be empty, and may hold up to UINT32_MAX - 1
+// futures, the same one more than once, and any that are ready already.
+// The scheduler must be set up.
+rc_future rc_task_run_after_multiple(rc_task_fn *fn, void *ctx, rc_view_future after, rc_arena *arena);
 
 // Whether f's task has finished. Every future is ready while the scheduler is not set up.
 bool rc_future_is_ready(rc_future f);

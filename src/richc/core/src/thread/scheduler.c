@@ -8,11 +8,17 @@
 // mutex, held only for a few instructions.
 //
 // Finishing a task moves its slot's generation on, which is what makes its futures ready, and then
-// frees the slot. Generations carry how many times the scheduler has been set up in their top
-// bits, so a future from before a deinit never matches a slot after it. Every thread that sleeps
+// frees the slot. Each init starts every slot above the highest generation the last one reached,
+// so generations only ever go up, and a future from before a deinit never matches a slot after it.
+// Every thread that sleeps
 // does so on one word, the epoch, which moves on whenever a sleeper may have something to wake
 // for: a task to run, or for a waiter, a task finishing. A sleeper counts itself before its last
 // look for either, and whoever makes one checks the count after, so one always sees the other.
+//
+// A task started after others counts them down as they finish, and joins the queue at zero. Each
+// slot keeps a list of links from the tasks waiting for it, which come from those tasks' arenas,
+// and a mutex over the list and the generation's step on finishing, so a link is either added
+// before the step, and found, or turned away after it.
 //
 // Every thread running a task has a scratch arena. Workers keep one for good, and any other thread
 // borrows one from a pool for as long as it runs the task.
@@ -27,18 +33,27 @@
 enum {
     RC_SCHEDULER_DEFAULT_SLOTS = 4096,
     RC_SCHEDULER_FEWEST_SLOTS = 16,   // the first chunk is never smaller
-    RC_SCHEDULER_CHUNKS = 32,
-    RC_SCHEDULER_INIT_SHIFT = 40      // generations count inits from this bit up, lifetimes below
+    RC_SCHEDULER_CHUNKS = 32
 };
+
+// A task waiting for another, on the other's list. Links live in the waiting tasks' own arenas,
+// wherever those are, so they point to one another.
+typedef struct rc_task_link {
+    struct rc_task_link *next;
+    uint32_t task;   // the waiting task's slot
+} rc_task_link;
 
 // A place in the table for one task.
 typedef struct rc_task_slot {
     rc_task_fn *fn;
     void *ctx;
-    rc_atomic_u64 gen;   // odd while a task is pending here
-    uint32_t next;       // the next slot in the free list, or the next newer in the queue
-    uint32_t prev;       // the next older slot in the queue
-    bool is_queued;      // whether its task is in the queue, waiting to run
+    rc_atomic_u64 gen;        // odd while a task is pending here
+    rc_task_link *waiting;    // the tasks waiting for this one, guarded by lock
+    rc_atomic_u32 count;      // the tasks it waits for that have not finished, and 1 while starting
+    rc_mutex lock;
+    uint32_t next;            // the next slot in the free list, or the next newer in the queue
+    uint32_t prev;            // the next older slot in the queue
+    bool is_queued;           // whether its task is in the queue, waiting to run
 } rc_task_slot;
 
 #define RC_ARRAY_TYPE rc_task_slot
@@ -90,8 +105,8 @@ typedef struct rc_scheduler {
 
 static rc_scheduler rc_sched;
 
-// How many times the scheduler has been set up, which outlives each deinit.
-static uint32_t rc_scheduler_inits;
+// The first generation of every slot at the next init: even, and above any generation so far.
+static uint64_t rc_scheduler_next_gen = 2;
 
 // The scratch arena of the task this thread is running, or NULL.
 static RC_THREAD_LOCAL rc_task_scratch_arena *rc_scheduler_thread_scratch;
@@ -200,7 +215,8 @@ static uint32_t rc_scheduler_locked_take_slot(void)
 }
 
 
-// Unlock lock, passing value on, so a call can let it go as it returns.
+// Unlock lock, passing value on, so a call can let it go as it returns. The other unlock helpers do
+// the same for other types.
 static uint32_t rc_scheduler_unlock_u32(rc_mutex *lock, uint32_t value)
 {
     rc_mutex_unlock(lock);
@@ -260,6 +276,7 @@ static void rc_scheduler_locked_push(uint32_t index)
 {
     rc_task_slot *slot = rc_task_slot_at(index);
 
+    RC_ASSERT(!slot->is_queued);
     slot->prev = rc_sched.queue_tail;
     slot->next = RC_INDEX_NONE;
     slot->is_queued = true;
@@ -380,7 +397,6 @@ static rc_task_scratch_arena *rc_scheduler_locked_borrow_scratch(void)
 }
 
 
-// Unlock lock, passing scratch on.
 static rc_task_scratch_arena *rc_scheduler_unlock_scratch(rc_mutex *lock, rc_task_scratch_arena *scratch)
 {
     rc_mutex_unlock(lock);
@@ -415,11 +431,57 @@ static void rc_scheduler_release_scratch(void)
 
 // ---- running tasks ----
 
-// The task in slot index has returned: make its futures ready and free the slot.
+// Take finished off the count of tasks slot index's task waits for, and queue it if none are left.
+static void rc_scheduler_count_down(uint32_t index, uint32_t finished)
+{
+    if (rc_atomic_u32_fetch_sub(&rc_task_slot_at(index)->count, finished, RC_MEMORY_ORDER_ACQ_REL) == finished) {
+        rc_scheduler_push(index);
+    }
+}
+
+
+// Make slot's futures ready, and take its list of waiting tasks, which no task can join now.
+static rc_task_link *rc_scheduler_locked_end_generation(rc_task_slot *slot)
+{
+    rc_task_link *waiting = slot->waiting;
+
+    (void)rc_atomic_u64_fetch_add(&slot->gen, 1, RC_MEMORY_ORDER_SEQ_CST);
+    slot->waiting = NULL;
+    return waiting;
+}
+
+
+static rc_task_link *rc_scheduler_unlock_link(rc_mutex *lock, rc_task_link *link)
+{
+    rc_mutex_unlock(lock);
+    return link;
+}
+
+
+static rc_task_link *rc_scheduler_end_generation(uint32_t index)
+{
+    rc_task_slot *slot = rc_task_slot_at(index);
+
+    rc_mutex_lock(&slot->lock);
+    return rc_scheduler_unlock_link(&slot->lock, rc_scheduler_locked_end_generation(slot));
+}
+
+
+// The task in slot index has returned: make its futures ready, free the slot, and count down the
+// tasks that wait for it. A link's next is read before counting down, as that may let its task run
+// and finish, and its arena go.
 static void rc_scheduler_finish(uint32_t index)
 {
-    (void)rc_atomic_u64_fetch_add(&rc_task_slot_at(index)->gen, 1, RC_MEMORY_ORDER_SEQ_CST);
+    rc_task_link *link = rc_scheduler_end_generation(index);
+
     rc_scheduler_free_slot(index);
+    while (link) {
+        rc_task_link *next = link->next;
+
+        rc_scheduler_count_down(link->task, 1);
+        link = next;
+    }
+
     (void)rc_atomic_u32_fetch_sub(&rc_sched.pending, 1, RC_MEMORY_ORDER_SEQ_CST);
     rc_scheduler_wake_waiters();
 }
@@ -594,14 +656,6 @@ static uint32_t rc_scheduler_chunk_shift_for(uint32_t slots)
 }
 
 
-// Count one more init, and return the first generation of its slots.
-static uint64_t rc_scheduler_next_gen_base(void)
-{
-    rc_scheduler_inits++;
-    return (uint64_t)rc_scheduler_inits << RC_SCHEDULER_INIT_SHIFT;
-}
-
-
 static void rc_scheduler_set_up(const rc_scheduler_desc *desc, rc_arena *arena)
 {
     uint32_t threads = rc_scheduler_threads_for(desc->threads);
@@ -610,7 +664,7 @@ static void rc_scheduler_set_up(const rc_scheduler_desc *desc, rc_arena *arena)
         .arena = arena,
         .workers = rc_span_thread_make_zero(threads, arena),
         .chunk_shift = rc_scheduler_chunk_shift_for(desc->slots),
-        .gen_base = rc_scheduler_next_gen_base(),
+        .gen_base = rc_scheduler_next_gen,
         .is_running = true,
         .free_head = RC_INDEX_NONE,
         .queue_head = RC_INDEX_NONE,
@@ -640,6 +694,37 @@ static bool rc_scheduler_is_idle(const void *ctx)
 }
 
 
+// The highest generation of any slot in chunk.
+static uint64_t rc_scheduler_highest_gen_in(uint32_t chunk)
+{
+    rc_span_task_slot slots = rc_scheduler_chunk(chunk);
+    uint64_t highest = 0;
+
+    for (uint32_t i = 0; i < slots.num; i++) {
+        uint64_t gen = rc_atomic_u64_load(&rc_span_task_slot_at(slots, i)->gen, RC_MEMORY_ORDER_RELAXED);
+
+        highest = gen > highest ? gen : highest;
+    }
+
+    return highest;
+}
+
+
+// The highest generation of any slot, which is even, as nothing is pending.
+static uint64_t rc_scheduler_highest_gen(void)
+{
+    uint64_t highest = 0;
+
+    for (uint32_t i = 0; i < rc_sched.chunk_count; i++) {
+        uint64_t gen = rc_scheduler_highest_gen_in(i);
+
+        highest = gen > highest ? gen : highest;
+    }
+
+    return highest;
+}
+
+
 void rc_scheduler_deinit(void)
 {
     RC_ASSERT(rc_sched.is_running);
@@ -653,6 +738,7 @@ void rc_scheduler_deinit(void)
     rc_futex_wake_all(&rc_sched.epoch);
     rc_scheduler_join_workers();
     rc_scheduler_release_scratch();
+    rc_scheduler_next_gen = rc_scheduler_highest_gen() + 2;
     rc_sched = (rc_scheduler) {0};
 }
 
@@ -667,17 +753,85 @@ bool rc_scheduler_help(void)
 
 // ---- tasks and futures ----
 
-// Put fn(ctx) in a free slot, and queue it.
-static rc_future rc_scheduler_start_task(rc_task_fn *fn, void *ctx)
+// Put link on the list of slot, which f names, if f's task has not finished, returning whether it
+// did. The generation is read under the lock that finishing holds to move it on.
+static bool rc_scheduler_locked_add_link(rc_task_slot *slot, rc_future f, rc_task_link *link)
+{
+    if (rc_atomic_u64_load(&slot->gen, RC_MEMORY_ORDER_RELAXED) != f.gen_) {
+        return false;
+    }
+
+    link->next = slot->waiting;
+    slot->waiting = link;
+    return true;
+}
+
+
+static bool rc_scheduler_unlock_bool(rc_mutex *lock, bool value)
+{
+    rc_mutex_unlock(lock);
+    return value;
+}
+
+
+static bool rc_scheduler_add_link(rc_future f, rc_task_link *link)
+{
+    rc_task_slot *slot = rc_task_slot_at(f.index_);
+
+    rc_mutex_lock(&slot->lock);
+    return rc_scheduler_unlock_bool(&slot->lock, rc_scheduler_locked_add_link(slot, f, link));
+}
+
+
+static rc_task_link *rc_scheduler_new_link(uint32_t index, rc_arena *arena)
+{
+    rc_task_link *link = rc_arena_alloc(arena, sizeof(*link));
+
+    *link = (rc_task_link) {.task = index};
+    return link;
+}
+
+
+// Make slot index's task wait for f, returning whether it has to. The link is made before taking
+// f's lock, which keeps the arena out of it, and is wasted if f finishes in the meantime.
+static bool rc_scheduler_wait_for(uint32_t index, rc_future f, rc_arena *arena)
+{
+    if (rc_future_is_ready(f)) {
+        return false;
+    }
+
+    return rc_scheduler_add_link(f, rc_scheduler_new_link(index, arena));
+}
+
+
+// Make slot index's task wait for every one of after, returning how many it does not have to.
+static uint32_t rc_scheduler_wait_for_all(uint32_t index, rc_view_future after, rc_arena *arena)
+{
+    uint32_t finished = 0;
+
+    for (uint32_t i = 0; i < after.num; i++) {
+        finished += rc_scheduler_wait_for(index, rc_view_future_get(after, i), arena) ? 0u : 1u;
+    }
+
+    return finished;
+}
+
+
+// Put fn(ctx) in a free slot, to run once every one of after has finished. Its count starts one
+// higher, so it cannot start while some links are still being made, and that one comes off with
+// those for the tasks that had finished already.
+static rc_future rc_scheduler_start_task(rc_task_fn *fn, void *ctx, rc_view_future after, rc_arena *arena)
 {
     uint32_t index = rc_scheduler_take_slot();
     rc_task_slot *slot = rc_task_slot_at(index);
     uint64_t gen = rc_atomic_u64_fetch_add(&slot->gen, 1, RC_MEMORY_ORDER_RELAXED) + 1;
 
+    // A field at a time, as a thread with an old future for the slot may hold its lock meanwhile
     slot->fn = fn;
     slot->ctx = ctx;
+    rc_atomic_u32_store(&slot->count, after.num + 1, RC_MEMORY_ORDER_RELAXED);
     (void)rc_atomic_u32_fetch_add(&rc_sched.pending, 1, RC_MEMORY_ORDER_RELAXED);
-    rc_scheduler_push(index);
+    rc_scheduler_count_down(index, rc_scheduler_wait_for_all(index, after, arena) + 1);
     return (rc_future) {.gen_ = gen, .index_ = index};
 }
 
@@ -688,7 +842,29 @@ rc_future rc_task_run(rc_task_fn *fn, void *ctx, rc_arena *arena)
     RC_ASSERT(arena);
     RC_ASSERT(rc_sched.is_running);
 
-    return rc_scheduler_start_task(fn, ctx);
+    return rc_scheduler_start_task(fn, ctx, (rc_view_future) {0}, arena);
+}
+
+
+rc_future rc_task_run_after(rc_task_fn *fn, void *ctx, rc_future after, rc_arena *arena)
+{
+    RC_ASSERT(fn);
+    RC_ASSERT(arena);
+    RC_ASSERT(rc_sched.is_running);
+
+    return rc_scheduler_start_task(fn, ctx, rc_view_future_from_ptr(&after, 1), arena);
+}
+
+
+rc_future rc_task_run_after_multiple(rc_task_fn *fn, void *ctx, rc_view_future after, rc_arena *arena)
+{
+    RC_ASSERT(fn);
+    RC_ASSERT(arena);
+    RC_ASSERT(rc_sched.is_running);
+    RC_ASSERT(rc_view_future_is_valid(after) || rc_view_future_is_empty(after));
+    RC_ASSERT(after.num < UINT32_MAX);
+
+    return rc_scheduler_start_task(fn, ctx, after, arena);
 }
 
 

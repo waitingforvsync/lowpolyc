@@ -14,6 +14,7 @@
 #include "richc/test.h"
 #include "richc/thread/mutex.h"
 #include "richc/thread/scheduler.h"
+#include "richc/thread/spinlock.h"
 #include "richc/thread/thread.h"
 #include "richc/time.h"
 
@@ -346,8 +347,7 @@ RC_TEST_STEP(scheduler, a_future_stays_ready_once_its_slot_is_reused, fix)
 }
 
 
-// Start a scheduler with no workers and a table of slots, and a counting task that nothing has run
-// yet.
+// Start a scheduler with no workers and a table of slots, and a counting task nothing has run yet.
 static rc_future start_with_a_task(rc_atomic_u32 *count, uint32_t slots, RC_TEST_GROUP_DATA(scheduler) *fix)
 {
     start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, slots);
@@ -581,13 +581,13 @@ static rc_span_future start_children(const parent_task *parent)
 }
 
 
-// Record how deep this parent is stacked, if that is the deepest yet.
-static void note_depth(rc_atomic_u32 *deepest)
+// Record depth in deepest, if it is the deepest yet.
+static void note_depth(rc_atomic_u32 *deepest, uint32_t depth)
 {
     uint32_t seen = rc_atomic_u32_load(deepest, RC_MEMORY_ORDER_RELAXED);
 
-    while (seen < parent_depth) {
-        seen = rc_atomic_u32_compare_exchange(deepest, seen, parent_depth, RC_MEMORY_ORDER_RELAXED);
+    while (seen < depth) {
+        seen = rc_atomic_u32_compare_exchange(deepest, seen, depth, RC_MEMORY_ORDER_RELAXED);
     }
 }
 
@@ -598,7 +598,7 @@ static void start_and_wait_for_children(void *ctx)
     rc_span_future children = start_children(parent);
 
     parent_depth++;
-    note_depth(parent->deepest);
+    note_depth(parent->deepest, parent_depth);
     for (uint32_t i = 0; i < children.num; i++) {
         rc_future_wait(rc_span_future_get(children, i));
     }
@@ -821,20 +821,28 @@ static bool count_reaches(rc_atomic_u32 *count, uint32_t target)
 
 // Start the threads, open the gate once they have had time to fall asleep, and wait for them to
 // finish, failing rather than hanging if they never do.
+// A thread that never finishes cannot be joined, so that is checked first, and the rest only once
+// every thread that started has been joined.
 static void wait_on_threads(waiting_thread *waits, rc_thread *threads, rc_atomic_u32 *finished)
 {
+    uint32_t started = 0;
+
     for (uint32_t i = 0; i < WAITERS; i++) {
         threads[i] = rc_thread_make(wait_on_a_thread, &waits[i]);
-        RC_CHECK_TRUE(rc_thread_is_valid(threads[i]));
+        started += rc_thread_is_valid(threads[i]) ? 1u : 0u;
     }
 
     // If they are slow to fall asleep, the test still passes, but without trying the wake
     rc_thread_sleep_ns(10000000u);
     rc_atomic_bool_store(&gate_open, true, RC_MEMORY_ORDER_RELEASE);
-    RC_CHECK_TRUE(count_reaches(finished, WAITERS));
+    RC_CHECK_TRUE(count_reaches(finished, started));
     for (uint32_t i = 0; i < WAITERS; i++) {
-        rc_thread_join(&threads[i]);
+        if (rc_thread_is_valid(threads[i])) {
+            rc_thread_join(&threads[i]);
+        }
     }
+
+    RC_CHECK(started, ==, (uint32_t)WAITERS);
 }
 
 
@@ -867,10 +875,13 @@ RC_TEST_THREADS(scheduler, every_thread_waiting_for_a_task_wakes, fix)
 }
 
 
-// A thread that is not a worker, starting tasks through an arena of its own.
+// A thread that is not a worker, starting counting tasks through an arena of its own, perhaps after
+// first, and counting itself in head_started once it has started a few.
 typedef struct submitting_thread {
     rc_arena arena;
+    rc_future first;
     rc_atomic_u32 *count;
+    rc_atomic_u32 *head_started;
 } submitting_thread;
 
 
@@ -884,29 +895,52 @@ static void submit_many(void *ctx)
 }
 
 
-// Have SUBMITTERS threads start counting tasks at once while this one helps, then join them.
-static void start_tasks_on_threads(rc_atomic_u32 *count)
+// Help until nothing is ready to run, then join every one of threads that started, returning how
+// many did.
+static uint32_t help_then_join(rc_thread threads[SUBMITTERS])
 {
-    submitting_thread submitters[SUBMITTERS] = {0};
-    rc_thread threads[SUBMITTERS] = {0};
-
-    for (uint32_t i = 0; i < SUBMITTERS; i++) {
-        submitters[i] = (submitting_thread) {.arena = rc_arena_make_default(), .count = count};
-        threads[i] = rc_thread_make(submit_many, &submitters[i]);
-    }
+    uint32_t started = 0;
 
     while (rc_scheduler_help()) {
     }
 
     for (uint32_t i = 0; i < SUBMITTERS; i++) {
-        RC_CHECK_TRUE(rc_thread_is_valid(threads[i]));
-        rc_thread_join(&threads[i]);
+        if (rc_thread_is_valid(threads[i])) {
+            rc_thread_join(&threads[i]);
+            started++;
+        }
     }
 
-    // Every submitter has finished starting, so deinit, run by the caller, will find the rest
+    return started;
+}
+
+
+// Stop the scheduler, which sees the submitters' tasks through, then release their arenas.
+static uint32_t stop_then_release(submitting_thread submitters[SUBMITTERS], uint32_t started)
+{
+    stop_scheduler();
     for (uint32_t i = 0; i < SUBMITTERS; i++) {
         rc_arena_release(&submitters[i].arena);
     }
+
+    return started;
+}
+
+
+// Set the scheduler up in arena with threads workers, have SUBMITTERS threads run submit at once
+// while this one helps, then join them and stop it, returning how many threads started.
+static uint32_t run_submitters(rc_arena *arena, uint32_t threads, void (*submit)(void *ctx), rc_atomic_u32 *count)
+{
+    submitting_thread submitters[SUBMITTERS] = {0};
+    rc_thread submitting[SUBMITTERS] = {0};
+
+    start_scheduler(arena, threads, 1);
+    for (uint32_t i = 0; i < SUBMITTERS; i++) {
+        submitters[i] = (submitting_thread) {.arena = rc_arena_make_default(), .count = count};
+        submitting[i] = rc_thread_make(submit, &submitters[i]);
+    }
+
+    return stop_then_release(submitters, help_then_join(submitting));
 }
 
 
@@ -914,11 +948,10 @@ RC_TEST_THREADS(scheduler, threads_can_start_tasks_at_once, fix)
 {
     for (uint32_t i = 0; i < RC_COUNT(thread_counts); i++) {
         rc_atomic_u32 count = {0};
+        uint32_t started = run_submitters(&fix->arena, thread_counts[i], submit_many, &count);
 
-        start_scheduler(&fix->arena, thread_counts[i], 1);
-        start_tasks_on_threads(&count);
-        stop_scheduler();
         rc_arena_reset(&fix->arena);
+        RC_CHECK(started, ==, (uint32_t)SUBMITTERS);
         RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, (uint32_t)(SUBMITTERS * MANY_TASKS));
     }
 }
@@ -1081,4 +1114,684 @@ RC_TEST_THREADS(scheduler, threads_that_help_have_scratch_of_their_own, fix)
     start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
     check_helpers_have_scratch_of_their_own();
     stop_scheduler();
+}
+
+
+// ---- tasks after tasks ----
+
+enum {
+    CHAIN = 100,
+    LONG_CHAIN = 10000,
+    COPIES = 40,
+    RACE_ROUNDS = 20,
+    RACE_TASKS = 250,
+    RACE_HEAD_START = 50
+};
+
+
+// Whether f finishes within our patience, helping meanwhile but never sleeping, so a task that is
+// never ready to run fails the test rather than hanging it.
+static bool finishes(rc_future f)
+{
+    uint64_t start = rc_time_now_ns();
+
+    while (!rc_future_is_ready(f)) {
+        if (rc_time_now_ns() - start > patience_ns) {
+            return false;
+        }
+
+        if (!rc_scheduler_help()) {
+            rc_thread_yield();
+        }
+    }
+
+    return true;
+}
+
+
+// A task that records, when it runs, whether the tasks it came after had all finished, and how
+// many times it ran. It also waits for each of them, which must return at once.
+typedef struct after_check {
+    rc_view_future before;
+    uint32_t runs;
+    bool all_ready_when_run;
+} after_check;
+
+
+static void check_before_ran(void *ctx)
+{
+    after_check *check = ctx;
+
+    check->all_ready_when_run = all_ready(check->before);
+    for (uint32_t i = 0; i < check->before.num; i++) {
+        rc_future_wait(rc_view_future_get(check->before, i));
+    }
+
+    check->runs++;
+}
+
+
+// How many futures RC_FUTURES has made, to see it works each out once.
+static uint32_t futures_made;
+
+
+static rc_future make_future(uint32_t index)
+{
+    futures_made++;
+    return (rc_future) {.gen_ = 1, .index_ = index};
+}
+
+
+RC_TEST(scheduler, rc_futures_lists_what_it_is_given)
+{
+    rc_future x = {.gen_ = 1, .index_ = 10};
+    rc_view_future one = RC_FUTURES(x);
+    rc_view_future mixed = RC_FUTURES(make_future(20), (rc_future) {.gen_ = 3, .index_ = 30}, {0}, x);
+
+    RC_CHECK(one.num, ==, 1u);
+    RC_CHECK(rc_view_future_get(one, 0).gen_, ==, (uint64_t)1);
+    RC_CHECK(rc_view_future_get(one, 0).index_, ==, 10u);
+    RC_CHECK(mixed.num, ==, 4u);
+    RC_CHECK(futures_made, ==, 1u);
+    RC_CHECK(rc_view_future_get(mixed, 0).index_, ==, 20u);
+    RC_CHECK(rc_view_future_get(mixed, 1).gen_, ==, (uint64_t)3);
+    RC_CHECK(rc_view_future_get(mixed, 2).gen_, ==, (uint64_t)0);
+    RC_CHECK(rc_view_future_get(mixed, 3).index_, ==, 10u);
+}
+
+
+// Start CHAIN logging tasks, each after the one before, and see them run in order.
+static void check_a_chain_runs_in_order(rc_arena *tasks)
+{
+    log_entry entries[CHAIN] = {0};
+    rc_span_u32 log = rc_span_u32_make_zero(CHAIN, tasks);
+    uint32_t logged = 0;
+    rc_future last = {0};
+
+    for (uint32_t i = 0; i < CHAIN; i++) {
+        entries[i] = (log_entry) {.log = log, .logged = &logged, .number = i};
+        last = rc_task_run_after(log_number, &entries[i], last, tasks);
+    }
+
+    RC_CHECK_TRUE(finishes(last));
+    RC_CHECK(logged, ==, (uint32_t)CHAIN);
+    for (uint32_t i = 0; i < log.num; i++) {
+        RC_CHECK(rc_span_u32_get(log, i), ==, i);
+    }
+}
+
+
+RC_TEST_STEP(scheduler, a_chain_runs_in_order, fix)
+{
+    for_each_thread_count(0, check_a_chain_runs_in_order, fix);
+}
+
+
+// A counting task in a chain, noting how deep it is stacked on its thread.
+typedef struct chain_task {
+    rc_atomic_u32 *count;
+    rc_atomic_u32 *deepest;
+} chain_task;
+
+static RC_THREAD_LOCAL uint32_t chain_depth;
+
+
+static void count_one_noting_depth(void *ctx)
+{
+    const chain_task *task = ctx;
+
+    chain_depth++;
+    note_depth(task->deepest, chain_depth);
+    count_one(task->count);
+    chain_depth--;
+}
+
+
+// A chain of LONG_CHAIN tasks, each of which, finishing, makes the next ready to run rather than
+// running it then and there, so none is ever stacked on another.
+static void check_a_long_chain_stays_flat(rc_arena *tasks)
+{
+    rc_atomic_u32 count = {0};
+    rc_atomic_u32 deepest = {0};
+    chain_task task = {.count = &count, .deepest = &deepest};
+    rc_future last = {0};
+
+    for (uint32_t i = 0; i < LONG_CHAIN; i++) {
+        last = rc_task_run_after(count_one_noting_depth, &task, last, tasks);
+    }
+
+    RC_CHECK_TRUE(finishes(last));
+    RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, (uint32_t)LONG_CHAIN);
+    RC_CHECK(rc_atomic_u32_load(&deepest, RC_MEMORY_ORDER_RELAXED), ==, 1u);
+}
+
+
+RC_TEST_STEP(scheduler, a_long_chain_stays_flat, fix)
+{
+    for_each_thread_count(0, check_a_long_chain_stays_flat, fix);
+}
+
+
+// A, then B and C after A, then D after B and C.
+static void check_a_diamond(rc_arena *tasks)
+{
+    after_check a = {0};
+    rc_future fa = rc_task_run(check_before_ran, &a, tasks);
+    after_check b = {.before = RC_FUTURES(fa)};
+    after_check c = {.before = RC_FUTURES(fa)};
+    rc_future fb = rc_task_run_after(check_before_ran, &b, fa, tasks);
+    rc_future fc = rc_task_run_after(check_before_ran, &c, fa, tasks);
+    after_check d = {.before = RC_FUTURES(fa, fb, fc)};
+    rc_future fd = rc_task_run_after_multiple(check_before_ran, &d, RC_FUTURES(fb, fc), tasks);
+
+    RC_CHECK_TRUE(finishes(fd));
+    RC_CHECK(a.runs, ==, 1u);
+    RC_CHECK(b.runs, ==, 1u);
+    RC_CHECK(c.runs, ==, 1u);
+    RC_CHECK(d.runs, ==, 1u);
+    RC_CHECK_TRUE(b.all_ready_when_run);
+    RC_CHECK_TRUE(c.all_ready_when_run);
+    RC_CHECK_TRUE(d.all_ready_when_run);
+}
+
+
+RC_TEST_STEP(scheduler, a_diamond_runs_in_order, fix)
+{
+    for_each_thread_count(0, check_a_diamond, fix);
+}
+
+
+// A to E at once, then F after A, B and C, and G after D and E.
+static void check_two_joins(rc_arena *tasks)
+{
+    rc_atomic_u32 count = {0};
+    rc_future a = rc_task_run(count_one, &count, tasks);
+    rc_future b = rc_task_run(count_one, &count, tasks);
+    rc_future c = rc_task_run(count_one, &count, tasks);
+    rc_future d = rc_task_run(count_one, &count, tasks);
+    rc_future e = rc_task_run(count_one, &count, tasks);
+    after_check f = {.before = RC_FUTURES(a, b, c)};
+    after_check g = {.before = RC_FUTURES(d, e)};
+    rc_future ff = rc_task_run_after_multiple(check_before_ran, &f, f.before, tasks);
+    rc_future fg = rc_task_run_after_multiple(check_before_ran, &g, g.before, tasks);
+
+    RC_CHECK_TRUE(finishes(ff));
+    RC_CHECK_TRUE(finishes(fg));
+    RC_CHECK(f.runs, ==, 1u);
+    RC_CHECK(g.runs, ==, 1u);
+    RC_CHECK_TRUE(f.all_ready_when_run);
+    RC_CHECK_TRUE(g.all_ready_when_run);
+    RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, 5u);
+}
+
+
+RC_TEST_STEP(scheduler, two_joins_from_one_set_of_tasks, fix)
+{
+    for_each_thread_count(0, check_two_joins, fix);
+}
+
+
+// Start A and B after it, see B wait for A, then run them by helping.
+static void check_b_waits_for_a(rc_arena *tasks)
+{
+    rc_atomic_u32 count = {0};
+    rc_future a = rc_task_run(count_one, &count, tasks);
+    rc_future b = rc_task_run_after(count_one, &count, a, tasks);
+
+    RC_CHECK_FALSE(rc_future_is_ready(b));
+    RC_CHECK_TRUE(rc_scheduler_help());
+    RC_CHECK_TRUE(rc_future_is_ready(a));
+    RC_CHECK_FALSE(rc_future_is_ready(b));
+    RC_CHECK_TRUE(rc_scheduler_help());
+    RC_CHECK_TRUE(rc_future_is_ready(b));
+    RC_CHECK_FALSE(rc_scheduler_help());
+}
+
+
+RC_TEST_STEP(scheduler, a_task_waits_to_run_until_what_it_came_after_has, fix)
+{
+    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    check_b_waits_for_a(&fix->tasks);
+    stop_scheduler();
+}
+
+
+// A counting task that has run already.
+static rc_future finished_task(rc_atomic_u32 *count, rc_arena *tasks)
+{
+    rc_future f = rc_task_run(count_one, count, tasks);
+
+    rc_future_wait(f);
+    return f;
+}
+
+
+// A task after a list mixing a finished task, two pending ones, one of them twice, and {0}, which
+// must wait for exactly the pending ones.
+static void check_a_mixed_list(rc_arena *tasks)
+{
+    rc_atomic_u32 count = {0};
+    rc_future done = finished_task(&count, tasks);
+    rc_future first = rc_task_run(count_one, &count, tasks);
+    rc_future second = rc_task_run(count_one, &count, tasks);
+    after_check check = {.before = RC_FUTURES(first, second)};
+    rc_future last = rc_task_run_after_multiple(check_before_ran, &check, RC_FUTURES(done, first, {0}, second, first), tasks);
+
+    RC_CHECK_TRUE(rc_scheduler_help());
+    RC_CHECK_FALSE(rc_future_is_ready(last));
+    RC_CHECK_TRUE(rc_scheduler_help());
+    RC_CHECK_FALSE(rc_future_is_ready(last));
+    RC_CHECK_TRUE(rc_scheduler_help());
+    RC_CHECK_TRUE(rc_future_is_ready(last));
+    RC_CHECK_FALSE(rc_scheduler_help());
+    RC_CHECK(check.runs, ==, 1u);
+    RC_CHECK_TRUE(check.all_ready_when_run);
+    RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, 3u);
+}
+
+
+RC_TEST_STEP(scheduler, a_task_waits_for_exactly_the_pending_ones_in_its_list, fix)
+{
+    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    check_a_mixed_list(&fix->tasks);
+    stop_scheduler();
+}
+
+
+// Start a task after first, which has finished, and see it can run at once.
+static bool ready_to_run_at_once_after(rc_view_future first, rc_arena *tasks)
+{
+    rc_atomic_u32 count = {0};
+    rc_future after = rc_task_run_after_multiple(count_one, &count, first, tasks);
+
+    return rc_scheduler_help() && rc_future_is_ready(after);
+}
+
+
+static void check_finished_futures_hold_nothing_back(rc_arena *tasks)
+{
+    rc_atomic_u32 count = {0};
+    rc_future done = finished_task(&count, tasks);
+    rc_future none = {0};
+
+    RC_CHECK_TRUE(ready_to_run_at_once_after(RC_FUTURES(done), tasks));
+    RC_CHECK_TRUE(ready_to_run_at_once_after(RC_FUTURES(none), tasks));
+    RC_CHECK_TRUE(ready_to_run_at_once_after((rc_view_future) {0}, tasks));
+    RC_CHECK_TRUE(ready_to_run_at_once_after(RC_FUTURES(done, none, done), tasks));
+}
+
+
+RC_TEST_STEP(scheduler, finished_and_zero_futures_hold_nothing_back, fix)
+{
+    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    check_finished_futures_hold_nothing_back(&fix->tasks);
+    stop_scheduler();
+}
+
+
+RC_TEST_STEP(scheduler, futures_from_before_deinit_hold_nothing_back, fix)
+{
+    rc_atomic_u32 count = {0};
+    rc_span_future before = run_many_then_stop(&count, fix);
+
+    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 1);
+    RC_CHECK_TRUE(ready_to_run_at_once_after(before.view, &fix->tasks));
+    stop_scheduler();
+}
+
+
+// Start a gated task and a task after it, and see the second wait until the gate opens.
+static void check_a_gated_task_holds_back_what_comes_after(rc_arena *tasks)
+{
+    rc_atomic_u32 first = {0};
+    rc_atomic_u32 second = {0};
+    rc_future gated = rc_task_run(count_one_once_open, &first, tasks);
+    rc_future after = rc_task_run_after(count_one, &second, gated, tasks);
+
+    // A task run too early would most likely have run in this time, though one that would run
+    // only a little early could still slip through
+    rc_thread_sleep_ns(10000000u);
+    RC_CHECK(rc_atomic_u32_load(&second, RC_MEMORY_ORDER_RELAXED), ==, 0u);
+    RC_CHECK_FALSE(rc_future_is_ready(after));
+    rc_atomic_bool_store(&gate_open, true, RC_MEMORY_ORDER_RELEASE);
+    RC_CHECK_TRUE(becomes_ready_by_itself(after));
+    RC_CHECK(rc_atomic_u32_load(&second, RC_MEMORY_ORDER_RELAXED), ==, 1u);
+}
+
+
+RC_TEST_THREADS(scheduler, a_running_task_holds_back_what_comes_after, fix)
+{
+    start_scheduler(&fix->arena, 3, 0);
+    check_a_gated_task_holds_back_what_comes_after(&fix->tasks);
+    stop_scheduler();
+}
+
+
+// MANY_TASKS counting tasks, and one after them all that sees them finished.
+static void check_fan_in(rc_arena *tasks)
+{
+    rc_atomic_u32 count = {0};
+    rc_span_future futures = rc_span_future_make(MANY_TASKS, tasks);
+    after_check check = {.before = futures.view};
+
+    for (uint32_t i = 0; i < futures.num; i++) {
+        rc_span_future_set(futures, i, rc_task_run(count_one, &count, tasks));
+    }
+
+    RC_CHECK_TRUE(finishes(rc_task_run_after_multiple(check_before_ran, &check, futures.view, tasks)));
+    RC_CHECK(check.runs, ==, 1u);
+    RC_CHECK_TRUE(check.all_ready_when_run);
+    RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, (uint32_t)MANY_TASKS);
+}
+
+
+RC_TEST_STEP(scheduler, a_task_can_come_after_more_tasks_than_the_table_starts_with, fix)
+{
+    for_each_thread_count(1, check_fan_in, fix);
+}
+
+
+// A task after a gated task three times over, which runs once. With workers the gated task is
+// running, so each copy takes a link.
+static void check_duplicates(rc_arena *tasks)
+{
+    rc_atomic_u32 count = {0};
+    rc_future a = rc_task_run(count_one_once_open, &count, tasks);
+    after_check check = {.before = RC_FUTURES(a)};
+    rc_future after = rc_task_run_after_multiple(check_before_ran, &check, RC_FUTURES(a, a, a), tasks);
+
+    rc_atomic_bool_store(&gate_open, true, RC_MEMORY_ORDER_RELEASE);
+    RC_CHECK_TRUE(finishes(after));
+    RC_CHECK(check.runs, ==, 1u);
+    RC_CHECK_TRUE(check.all_ready_when_run);
+}
+
+
+RC_TEST_STEP(scheduler, a_task_can_come_after_the_same_task_twice, fix)
+{
+    for_each_thread_count(0, check_duplicates, fix);
+}
+
+
+// A task after COPIES copies of one pending task, more than the table holds, all taking links.
+static void check_many_copies(rc_arena *tasks)
+{
+    rc_atomic_u32 count = {0};
+    rc_future a = rc_task_run(count_one, &count, tasks);
+    rc_span_future copies = rc_span_future_make(COPIES, tasks);
+    after_check check = {.before = RC_FUTURES(a)};
+
+    for (uint32_t i = 0; i < copies.num; i++) {
+        rc_span_future_set(copies, i, a);
+    }
+
+    RC_CHECK_TRUE(finishes(rc_task_run_after_multiple(check_before_ran, &check, copies.view, tasks)));
+    RC_CHECK(check.runs, ==, 1u);
+    RC_CHECK_TRUE(check.all_ready_when_run);
+}
+
+
+RC_TEST_STEP(scheduler, a_task_can_come_after_many_copies_of_one, fix)
+{
+    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 1);
+    check_many_copies(&fix->tasks);
+    stop_scheduler();
+}
+
+
+// A chain that nobody waits for, which deinit has to see through.
+static void check_deinit_finishes_a_chain(RC_TEST_GROUP_DATA(scheduler) *fix, uint32_t threads)
+{
+    rc_atomic_u32 count = {0};
+    rc_future last = {0};
+
+    start_scheduler(&fix->arena, threads, 0);
+    for (uint32_t i = 0; i < CHAIN; i++) {
+        last = rc_task_run_after(count_one, &count, last, &fix->tasks);
+    }
+
+    stop_scheduler();
+    rc_arena_reset(&fix->arena);
+    RC_CHECK_TRUE(rc_future_is_ready(last));
+    RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, (uint32_t)CHAIN);
+}
+
+
+RC_TEST_STEP(scheduler, deinit_finishes_tasks_waiting_for_others, fix)
+{
+    for (uint32_t i = 0; i < RC_COUNT(thread_counts); i++) {
+        check_deinit_finishes_a_chain(fix, thread_counts[i]);
+    }
+}
+
+
+// A task that starts A, then M after A, which starts a task of its own and waits for it, then C
+// after M, and waits for C: everything it waits for is its own.
+typedef struct planning_task {
+    rc_arena arena;
+    outer_task middle;
+    rc_atomic_u32 count;
+    uint32_t count_after_wait;
+} planning_task;
+
+
+static void plan_and_wait(void *ctx)
+{
+    planning_task *planner = ctx;
+    rc_future a = rc_task_run(count_one, &planner->count, &planner->arena);
+    rc_future m = rc_task_run_after(wait_for_inner, &planner->middle, a, &planner->arena);
+    rc_future c = rc_task_run_after(count_one, &planner->count, m, &planner->arena);
+
+    rc_future_wait(c);
+    planner->count_after_wait = rc_atomic_u32_load(&planner->count, RC_MEMORY_ORDER_RELAXED);
+}
+
+
+static void check_a_task_can_plan_and_wait(rc_arena *tasks)
+{
+    planning_task planner = {.arena = rc_arena_make_default(), .middle = {.arena = rc_arena_make_default()}};
+    bool finished = finishes(rc_task_run(plan_and_wait, &planner, tasks));
+
+    rc_arena_release(&planner.middle.arena);
+    rc_arena_release(&planner.arena);
+    RC_CHECK_TRUE(finished);
+    RC_CHECK(planner.count_after_wait, ==, 2u);
+    RC_CHECK(planner.middle.inner_count_after_wait, ==, 1u);
+}
+
+
+RC_TEST_STEP(scheduler, a_task_can_start_tasks_after_its_own_and_wait_for_them, fix)
+{
+    for_each_thread_count(0, check_a_task_can_plan_and_wait, fix);
+}
+
+
+// Gated tasks that count themselves in as they start.
+static void count_in_then_wait_for_the_gate(void *ctx)
+{
+    (void)rc_atomic_u32_fetch_add(ctx, 1, RC_MEMORY_ORDER_RELEASE);
+    wait_for_the_gate();
+}
+
+
+// Two gated tasks running at once, so on different workers, and a task after both.
+static void check_dependencies_finishing_on_different_threads(rc_arena *tasks)
+{
+    rc_atomic_u32 started = {0};
+    rc_future a = rc_task_run(count_in_then_wait_for_the_gate, &started, tasks);
+    rc_future b = rc_task_run(count_in_then_wait_for_the_gate, &started, tasks);
+    after_check check = {.before = RC_FUTURES(a, b)};
+    rc_future after = rc_task_run_after_multiple(check_before_ran, &check, check.before, tasks);
+    bool both_started = count_reaches(&started, 2);
+
+    rc_atomic_bool_store(&gate_open, true, RC_MEMORY_ORDER_RELEASE);
+    RC_CHECK_TRUE(both_started);
+    RC_CHECK_TRUE(finishes(after));
+    RC_CHECK(check.runs, ==, 1u);
+    RC_CHECK_TRUE(check.all_ready_when_run);
+}
+
+
+RC_TEST_THREADS(scheduler, a_task_can_come_after_tasks_on_different_threads, fix)
+{
+    start_scheduler(&fix->arena, 3, 0);
+    check_dependencies_finishing_on_different_threads(&fix->tasks);
+    stop_scheduler();
+}
+
+
+// Open the gate a little while after the thread starts.
+static void open_the_gate_soon(void *ctx)
+{
+    (void)ctx;
+    rc_thread_sleep_ns(10000000u);
+    rc_atomic_bool_store(&gate_open, true, RC_MEMORY_ORDER_RELEASE);
+}
+
+
+// Wait for f while a thread opens the gate, returning false if the thread would not start.
+static bool wait_while_the_gate_opens(rc_future f)
+{
+    rc_thread opener = rc_thread_make(open_the_gate_soon, NULL);
+
+    if (!rc_thread_is_valid(opener)) {
+        return false;
+    }
+
+    rc_future_wait(f);
+    rc_thread_join(&opener);
+    return true;
+}
+
+
+// Wait for a task after a gated one the worker is running, with nothing for this thread to help
+// with, so it has to sleep until the gate opens and the task after is ready to run. A lost wake
+// would hang here rather than fail.
+static void check_a_waiter_sleeps_until_it_can_go_on(rc_arena *tasks)
+{
+    rc_atomic_u32 started = {0};
+    rc_atomic_u32 count = {0};
+    rc_future gated = rc_task_run(count_in_then_wait_for_the_gate, &started, tasks);
+    rc_future after = rc_task_run_after(count_one, &count, gated, tasks);
+
+    RC_CHECK_TRUE(count_reaches(&started, 1));
+    RC_CHECK_TRUE(wait_while_the_gate_opens(after));
+    RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, 1u);
+}
+
+
+RC_TEST_THREADS(scheduler, a_waiter_sleeps_until_what_it_waits_for_can_run, fix)
+{
+    start_scheduler(&fix->arena, 1, 0);
+    check_a_waiter_sleeps_until_it_can_go_on(&fix->tasks);
+    stop_scheduler();
+}
+
+
+static void follow_first(void *ctx)
+{
+    submitting_thread *following = ctx;
+
+    for (uint32_t i = 0; i < RACE_TASKS; i++) {
+        if (i == RACE_HEAD_START) {
+            (void)rc_atomic_u32_fetch_add(following->head_started, 1, RC_MEMORY_ORDER_RELEASE);
+        }
+
+        (void)rc_task_run_after(count_one, following->count, following->first, &following->arena);
+    }
+}
+
+
+// Set the scheduler up in arena with threads workers, and start a gated counting task.
+static rc_future start_with_a_gated_task(rc_arena *arena, uint32_t threads, rc_atomic_u32 *count, rc_arena *tasks)
+{
+    start_scheduler(arena, threads, 0);
+    return rc_task_run(count_one_once_open, count, tasks);
+}
+
+
+// Set the scheduler up in arena with threads workers, have SUBMITTERS threads start tasks after a
+// gated one, and open the gate once each has started a few, so some come before it finishes, some
+// as it does and some after. Then join them and stop, returning how many threads started.
+static uint32_t race_to_follow(rc_arena *arena, uint32_t threads, rc_atomic_u32 *count, rc_arena *tasks)
+{
+    rc_atomic_u32 head_started = {0};
+    submitting_thread followers[SUBMITTERS] = {0};
+    rc_thread following[SUBMITTERS] = {0};
+    rc_future first = start_with_a_gated_task(arena, threads, count, tasks);
+
+    for (uint32_t i = 0; i < SUBMITTERS; i++) {
+        followers[i] = (submitting_thread) {
+            .arena = rc_arena_make_default(),
+            .first = first,
+            .count = count,
+            .head_started = &head_started
+        };
+        following[i] = rc_thread_make(follow_first, &followers[i]);
+    }
+
+    (void)count_reaches(&head_started, SUBMITTERS);
+    rc_atomic_bool_store(&gate_open, true, RC_MEMORY_ORDER_RELEASE);
+    return stop_then_release(followers, help_then_join(following));
+}
+
+
+RC_TEST_THREADS(scheduler, tasks_can_follow_one_just_as_it_finishes, fix)
+{
+    for (uint32_t round = 0; round < RACE_ROUNDS; round++) {
+        for (uint32_t i = 0; i < RC_COUNT(thread_counts); i++) {
+            rc_atomic_u32 count = {0};
+            uint32_t started = race_to_follow(&fix->arena, thread_counts[i], &count, &fix->tasks);
+
+            rc_arena_reset(&fix->arena);
+            rc_arena_reset(&fix->tasks);
+            RC_CHECK(started, ==, (uint32_t)SUBMITTERS);
+            RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, (uint32_t)(SUBMITTERS * RACE_TASKS + 1));
+        }
+    }
+}
+
+
+// How long count_one_after_a_moment spins, which each call on a thread moves on, so finishes fall
+// all about the moment the task after is being started.
+static RC_THREAD_LOCAL uint32_t moment;
+
+
+static void count_one_after_a_moment(void *ctx)
+{
+    moment = (moment + 7) % 256;
+    for (uint32_t i = 0; i < moment; i++) {
+        rc_spin_pause();
+    }
+
+    count_one(ctx);
+}
+
+
+// Start MANY_TASKS pairs of counting tasks, the second after the first, which a worker may well
+// finish while the second is still being started.
+static void submit_pairs(void *ctx)
+{
+    submitting_thread *submitting = ctx;
+
+    for (uint32_t i = 0; i < MANY_TASKS; i++) {
+        rc_future first = rc_task_run(count_one_after_a_moment, submitting->count, &submitting->arena);
+
+        (void)rc_task_run_after(count_one, submitting->count, first, &submitting->arena);
+    }
+}
+
+
+RC_TEST_THREADS(scheduler, tasks_can_follow_ones_that_finish_while_they_start, fix)
+{
+    for (uint32_t round = 0; round < RACE_ROUNDS; round++) {
+        for (uint32_t i = 0; i < RC_COUNT(thread_counts); i++) {
+            rc_atomic_u32 count = {0};
+            uint32_t started = run_submitters(&fix->arena, thread_counts[i], submit_pairs, &count);
+
+            rc_arena_reset(&fix->arena);
+            RC_CHECK(started, ==, (uint32_t)SUBMITTERS);
+            RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, (uint32_t)(2 * SUBMITTERS * MANY_TASKS));
+        }
+    }
 }
