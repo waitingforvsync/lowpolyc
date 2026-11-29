@@ -2,12 +2,13 @@
 //
 // Tasks, their futures, and the one scheduler that runs them. A task is a function and a context,
 // run on one of the scheduler's worker threads, or by a thread that waits for it or helps. Its
-// future says when it has finished.
+// future says when it has finished. A task can return a value too, through a typed future that
+// richc/thread/future.template.h makes for its type.
 //
 // A future is a small value: copy it, keep it, read it as often as you like, and never release it.
-// It names a slot in the scheduler's table and a 64-bit generation, and generations only ever go
-// up, even across rc_scheduler_deinit and a later init. So once its task has finished, every copy
-// of a future reads as ready for good. {0} is always ready.
+// It names a slot in the scheduler's table and a 64-bit generation, and, for a typed future, where
+// its result is. Generations only ever go up, even across rc_scheduler_deinit and a later init, so
+// once its task has finished, every copy of a future reads as ready for good. {0} is always ready.
 //
 // Starting a task never runs another or waits, so it is fine with any lock held. Waiting is the
 // opposite: rc_future_wait, rc_scheduler_help and rc_scheduler_deinit run other tasks on the
@@ -72,6 +73,7 @@ bool rc_scheduler_help(void);
 // A task that has been started: ready once it has finished.
 typedef struct rc_future {
     uint64_t gen_;     // its slot's generation while it was pending there; odd, or 0 for {0}
+    void *value_;      // where its result goes, for a task with one, in the arena it was given
     uint32_t index_;   // its slot in the scheduler's table
 } rc_future;
 
@@ -114,5 +116,11 @@ void rc_future_wait(rc_future f);
 // The arena for the running task's temporary allocations, which goes back to where it was once the
 // task returns. Only for calling from a task.
 rc_arena *rc_task_scratch(void);
+
+// ---- for future.template.h ----
+
+// Start fn(ctx) once every one of after's tasks has finished, as rc_task_run_after_multiple does,
+// for a task that stores its result at value, which its future carries.
+rc_future rc_task_run_typed_(rc_task_fn *fn, void *ctx, void *value, rc_view_future after, rc_arena *arena);
 
 #endif // RC_THREAD_SCHEDULER_H_

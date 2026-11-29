@@ -672,6 +672,61 @@ key is likewise a slot in a thread-local array, with no OS key behind it.
 - **Unchanged:** `rc_thread_yield`, `rc_thread_sleep_ns`,
   `rc_thread_hardware_concurrency`, `rc_tls_get` and `rc_tls_set`.
 
+### scheduler.h and future.template.h
+
+There is now one scheduler, set up once, so nothing takes an `rc_scheduler *`.
+A task's handle is a future: a small value that is never released, and reads
+as ready for good once its task has finished.
+
+| Old | New | Notes |
+|---|---|---|
+| `rc_scheduler_create(config, arena)`, returning `rc_scheduler *` | `rc_scheduler_init(&desc, arena)`, returning `bool` | false if not every worker started |
+| `rc_scheduler_config` with `num_threads`, `max_tasks`, `scratch_reserve`, passed by value | `rc_scheduler_desc` with `threads`, `slots`, passed by pointer | `slots` is only the table's starting size, as it grows; scratch arenas have no reserve to set; `RC_SCHEDULER_NO_THREADS` for no workers |
+| `rc_scheduler_deinit(s)` | `rc_scheduler_deinit()` | runs every task started first |
+| `rc_task` | `rc_future` | |
+| `RC_TASK_NONE` | `(rc_future) {0}` | always ready |
+| `rc_task_func`, a pointer type taking `(rc_task_context *tc, void *ctx)` | `rc_task_fn`, a function type taking `(void *ctx)` | so a variable of it is an `rc_task_fn *` |
+| `rc_task_context` | none | |
+| `tc->scratch` | `rc_task_scratch()` | |
+| `tc->scheduler`, `tc->self`, `tc->worker_index` | none | |
+| `rc_scheduler_run(s, fn, ctx)` | `rc_task_run(fn, ctx, arena)` | |
+| `rc_scheduler_task_make`, `rc_task_after`, `rc_scheduler_submit` | `rc_task_run_after(fn, ctx, after, arena)`, `rc_task_run_after_multiple(fn, ctx, after, arena)` | what a task comes after is given as it starts: one future, or an `rc_view_future` of them |
+| none | `RC_FUTURES(a, b, ...)` | an `rc_view_future` of the futures listed, to pass straight to `rc_task_run_after_multiple` |
+| none | `rc_view_future`, `rc_span_future`, `rc_array_future` | |
+| `rc_scheduler_wait(s, task)` | `rc_future_wait(f)` | |
+| `rc_scheduler_wait_all(s)` | none | wait for the futures, or deinit |
+| none | `rc_future_is_ready(f)`, `rc_scheduler_help()` | |
+| `RC_TASK_RESULT_SIZE`, `rc_task_context_result` | none | results go in the task's arena, up to 4 GiB and aligned to their type |
+| `richc/template/future.h` | `richc/thread/future.template.h` | still `RC_FUTURE_TYPE` and `RC_FUTURE_NAME` |
+| `rc_scheduler_run_<name>(s, fn, ctx, out)` | `rc_task_<name>_run(fn, ctx, arena)`, `_run_after`, `_run_after_multiple` | `fn` is an `rc_task_<name>_fn`, `T fn(void *ctx)`; there is no `out`, as the result goes in `arena` |
+| `rc_future_<name>_set(tc, value)`, `_result(tc)` | none | the task returns its result |
+| `f.scheduler`, `f.task`, `f.out` | `f.any` | the untyped future, for coming after; there is no scheduler to name, and the result is in the arena |
+| `rc_future_<name>_get(f)` | `rc_future_<name>_get(f)` | may be called any number of times, on any copy |
+| none | `rc_future_<name>_is_ready(f)`, `rc_future_<name>_view_any(view)` | `view_any` gives a view of typed futures as untyped ones, in place |
+| none | `rc_view_future_<name>`, `rc_span_future_<name>`, `rc_array_future_<name>` | |
+
+- **Starting a task never waits or runs another,** so it is fine with any
+  lock held. The old pool was bounded by `max_tasks`; the table now grows,
+  up to `RC_SCHEDULER_MAX_SLOTS` (2^26).
+- **Every wait runs other tasks while it waits,** on any thread, as do
+  `rc_scheduler_help` and deinit, so none of them is for calling with a lock
+  a task might take. A task should wait only for futures that are ready and
+  for tasks it started that come after nothing but more of the same, as
+  `scheduler.h` sets out. The old wait blocked on threads that were not
+  workers.
+- **The default is one worker fewer than the hardware's threads,** which is
+  none on one core; the old scheduler always had at least one. With none,
+  tasks run on threads that wait, help or deinit, which is how wasm without
+  threads runs them.
+- **The scratch arena goes back to where it was after each task,** rather
+  than being reset, so a task run inside another's wait leaves the outer
+  task's scratch be.
+- **The arena given with each task must outlive it,** as it holds the links
+  to the tasks it comes after, and a typed task's result, which must last as
+  long as anything reads the future.
+- **Futures stay valid across deinit and a later init:** generations only go
+  up, so an old future reads as ready rather than matching a new task.
+
 ## zip/inflate.h
 
 `rc_zip_inflate` and `rc_zip_inflate_zlib` decode the same streams, and take a
@@ -696,7 +751,6 @@ scratch arena after the output's.
 | Old | What it was |
 |---|---|
 | `richc/rect_pack.h` | a rectangle packer |
-| `template/future.h`, `richc/thread/scheduler.h` | futures and a task scheduler |
 
 ## Porting Baron
 

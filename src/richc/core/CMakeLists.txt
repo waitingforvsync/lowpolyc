@@ -140,6 +140,7 @@ add_library(richc STATIC
     include/richc/math/array/vec4f.h
     include/richc/thread/atomic.h
     include/richc/thread/cond.h
+    include/richc/thread/future.template.h
     include/richc/thread/mutex.h
     include/richc/thread/once.h
     include/richc/thread/rwlock.h

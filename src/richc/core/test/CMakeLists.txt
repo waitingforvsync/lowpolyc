@@ -14,6 +14,7 @@ add_executable(richc_core_test
     test_bytes.c
     test_cond.c
     test_file.c
+    test_future.c
     test_genpool.c
     test_genpool_foreach.c
     test_hash.c

@@ -10,10 +10,11 @@
 // Finishing a task moves its slot's generation on, which is what makes its futures ready, and then
 // frees the slot. Each init starts every slot above the highest generation the last one reached,
 // so generations only ever go up, and a future from before a deinit never matches a slot after it.
-// Every thread that sleeps
-// does so on one word, the epoch, which moves on whenever a sleeper may have something to wake
-// for: a task to run, or for a waiter, a task finishing. A sleeper counts itself before its last
-// look for either, and whoever makes one checks the count after, so one always sees the other.
+//
+// Every thread that sleeps does so on one word, the epoch, which moves on whenever a sleeper may
+// have something to wake for: a task to run, or for a waiter, a task finishing. A sleeper counts
+// itself before its last look for either, and whoever makes one checks the count after, so one
+// always sees the other.
 //
 // A task started after others counts them down as they finish, and joins the queue at zero. Each
 // slot keeps a list of links from the tasks waiting for it, which come from those tasks' arenas,
@@ -817,10 +818,11 @@ static uint32_t rc_scheduler_wait_for_all(uint32_t index, rc_view_future after, 
 }
 
 
-// Put fn(ctx) in a free slot, to run once every one of after has finished. Its count starts one
-// higher, so it cannot start while some links are still being made, and that one comes off with
-// those for the tasks that had finished already.
-static rc_future rc_scheduler_start_task(rc_task_fn *fn, void *ctx, rc_view_future after, rc_arena *arena)
+// Put fn(ctx) in a free slot, to run once every one of after has finished, with its future
+// carrying value, where a typed task stores its result. Its count starts one higher, so it cannot
+// start while some links are still being made, and that one comes off with those for the tasks
+// that had finished already.
+static rc_future rc_scheduler_start_task(rc_task_fn *fn, void *ctx, void *value, rc_view_future after, rc_arena *arena)
 {
     uint32_t index = rc_scheduler_take_slot();
     rc_task_slot *slot = rc_task_slot_at(index);
@@ -832,7 +834,14 @@ static rc_future rc_scheduler_start_task(rc_task_fn *fn, void *ctx, rc_view_futu
     rc_atomic_u32_store(&slot->count, after.num + 1, RC_MEMORY_ORDER_RELAXED);
     (void)rc_atomic_u32_fetch_add(&rc_sched.pending, 1, RC_MEMORY_ORDER_RELAXED);
     rc_scheduler_count_down(index, rc_scheduler_wait_for_all(index, after, arena) + 1);
-    return (rc_future) {.gen_ = gen, .index_ = index};
+    return (rc_future) {.gen_ = gen, .value_ = value, .index_ = index};
+}
+
+
+// Whether after can be what a task comes after.
+static bool rc_scheduler_is_after_valid(rc_view_future after)
+{
+    return (rc_view_future_is_valid(after) || rc_view_future_is_empty(after)) && after.num < UINT32_MAX;
 }
 
 
@@ -842,7 +851,7 @@ rc_future rc_task_run(rc_task_fn *fn, void *ctx, rc_arena *arena)
     RC_ASSERT(arena);
     RC_ASSERT(rc_sched.is_running);
 
-    return rc_scheduler_start_task(fn, ctx, (rc_view_future) {0}, arena);
+    return rc_scheduler_start_task(fn, ctx, NULL, (rc_view_future) {0}, arena);
 }
 
 
@@ -852,7 +861,7 @@ rc_future rc_task_run_after(rc_task_fn *fn, void *ctx, rc_future after, rc_arena
     RC_ASSERT(arena);
     RC_ASSERT(rc_sched.is_running);
 
-    return rc_scheduler_start_task(fn, ctx, rc_view_future_from_ptr(&after, 1), arena);
+    return rc_scheduler_start_task(fn, ctx, NULL, rc_view_future_from_ptr(&after, 1), arena);
 }
 
 
@@ -861,10 +870,21 @@ rc_future rc_task_run_after_multiple(rc_task_fn *fn, void *ctx, rc_view_future a
     RC_ASSERT(fn);
     RC_ASSERT(arena);
     RC_ASSERT(rc_sched.is_running);
-    RC_ASSERT(rc_view_future_is_valid(after) || rc_view_future_is_empty(after));
-    RC_ASSERT(after.num < UINT32_MAX);
+    RC_ASSERT(rc_scheduler_is_after_valid(after));
 
-    return rc_scheduler_start_task(fn, ctx, after, arena);
+    return rc_scheduler_start_task(fn, ctx, NULL, after, arena);
+}
+
+
+rc_future rc_task_run_typed_(rc_task_fn *fn, void *ctx, void *value, rc_view_future after, rc_arena *arena)
+{
+    RC_ASSERT(fn);
+    RC_ASSERT(value);
+    RC_ASSERT(arena);
+    RC_ASSERT(rc_sched.is_running);
+    RC_ASSERT(rc_scheduler_is_after_valid(after));
+
+    return rc_scheduler_start_task(fn, ctx, value, after, arena);
 }
 
 
