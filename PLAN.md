@@ -204,12 +204,11 @@ WebGPU sample.
   coordinates (`fwidth`), which hold under any scale, rotation or perspective.
   The derivative of the sampled value would be zero where the field has
   saturated, and kinked where it ridges.
-- **Memory.** `rc_font_make(ttf, &desc, arena, scratch)` puts the tables in
-  `arena`, each made once at its exact size, then the atlas image last. Once
-  the image is uploaded, freeing it gives its space back to the top of
-  `arena`, leaving only the tables. The TrueType bytes can go as soon as the
-  call returns; outlines, packing and everything else temporary live in
-  `scratch`.
+- **Memory.** Arenas follow lifetimes. The tables go in a long-lived arena,
+  each made once at its exact size. The atlas image goes in a short-lived one,
+  the same one that holds the TrueType bytes, which is released once the
+  texture is uploaded. Outlines, packing and everything else temporary live
+  in `scratch`. Images, like spans, have no release of their own.
 - **The atlas size is automatic unless given.** It is the first size that
   fits, from a sequence of powers of two that are square or twice as wide as
   they are tall (256x256, 512x256, 512x512, 1024x512 and so on), up to
