@@ -44,6 +44,7 @@ add_executable(richc_core_test
     test_quatf.c
     test_random.c
     test_rational.c
+    test_rect_pack.c
     test_rwlock.c
     test_scheduler.c
     test_semaphore.c

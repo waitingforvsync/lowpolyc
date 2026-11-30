@@ -30,8 +30,8 @@ richc.
 - [Math](#math)
 - [test.h](#testh)
 - [thread/](#thread)
+- [rect_pack.h](#rect_packh)
 - [zip/inflate.h](#zipinflateh)
-- [Not ported yet](#not-ported-yet)
 - [Porting Baron](#porting-baron)
 
 ## Check these first
@@ -730,6 +730,27 @@ as ready for good once its task has finished.
 - **Futures stay valid across deinit and a later init:** generations only go
   up, so an old future reads as ready rather than matching a new task.
 
+## rect_pack.h
+
+One call packs a whole set into a container of the caller's size, with the same
+algorithm as before. There is no packer kept between calls, so nothing can be
+added to a packing later.
+
+| Old | New | Notes |
+|---|---|---|
+| `rc_rect_pack_all(container, spacing, sizes, arena, scratch)` | `rc_rect_pack(sizes, container, spacing, arena, scratch)` | returns `rc_rect_pack_result` |
+| an `rc_span_vec2i`, the invalid `{0}` span when the set doesn't all fit or is empty | `rc_rect_pack_result {positions, packed}`, the positions a view | an empty set packs, so `packed` tells it apart from one that doesn't fit |
+| `rc_rect_pack` (the packer), `rc_rect_pack_make`, `rc_rect_pack_add` | removed | the incremental packer; pack everything at once, in a bigger container if it fails |
+| `rc_rect_pack_result {pos, placed}`, for one add | `rc_rect_pack_result {positions, packed}`, for the whole set | |
+| sides and the container's sides above 0, any spacing from 0 | any side, container side and spacing from 0 to `RC_RECT_PACK_MAX_SIZE` | a side of 0 takes no room and goes at (0, 0); no size that takes room fits a container side of 0 |
+| `richc/math/array/box2i.h` included | not included | include it yourself if you use it |
+
+- **Sizes with the same longest side** go in in the order given. The old order
+  among them was whatever its sort left, so where two longest sides are the
+  same, positions can differ from before, and a set that only just fitted may
+  need the next size up. Where no two are the same, positions are exactly as
+  before.
+
 ## zip/inflate.h
 
 `rc_zip_inflate` and `rc_zip_inflate_zlib` decode the same streams, and take a
@@ -748,12 +769,6 @@ scratch arena after the output's.
 - **On an error, `arena` is rewound** to where it was before the call. The
   old decoder freed only the output's last buffer, so any it had grown out of
   stayed allocated.
-
-## Not ported yet
-
-| Old | What it was |
-|---|---|
-| `richc/rect_pack.h` | a rectangle packer |
 
 ## Porting Baron
 

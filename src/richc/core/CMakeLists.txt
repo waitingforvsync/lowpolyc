@@ -10,6 +10,7 @@ add_library(richc STATIC
     src/mstr.c
     src/mstr_float.c
     src/random.c
+    src/rect_pack.c
     src/str.c
     src/str_parse.c
     src/str_parse_float.c
@@ -81,6 +82,7 @@ add_library(richc STATIC
     include/richc/pool.template.h
     include/richc/print.h
     include/richc/random.h
+    include/richc/rect_pack.h
     include/richc/str.h
     include/richc/time.h
     include/richc/algorithm/bitset_foreach.template.h
