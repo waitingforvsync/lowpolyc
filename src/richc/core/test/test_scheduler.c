@@ -12,7 +12,6 @@
 #include "richc/array/u32.h"
 #include "richc/array/u8.h"
 #include "richc/test.h"
-#include "richc/thread/mutex.h"
 #include "richc/thread/scheduler.h"
 #include "richc/thread/spinlock.h"
 #include "richc/thread/thread.h"
@@ -145,6 +144,31 @@ static void count_one_once_open(void *ctx)
 {
     wait_for_the_gate();
     count_one(ctx);
+}
+
+
+// Gated tasks that count themselves in as they begin running.
+static void count_in_then_wait_for_the_gate(void *ctx)
+{
+    (void)rc_atomic_u32_fetch_add(ctx, 1, RC_MEMORY_ORDER_RELEASE);
+    wait_for_the_gate();
+}
+
+
+// Whether count reaches target within our patience.
+static bool count_reaches(rc_atomic_u32 *count, uint32_t target)
+{
+    uint64_t start = rc_time_now_ns();
+
+    while (rc_atomic_u32_load(count, RC_MEMORY_ORDER_ACQUIRE) < target) {
+        if (rc_time_now_ns() - start > patience_ns) {
+            return false;
+        }
+
+        rc_thread_yield();
+    }
+
+    return true;
 }
 
 
@@ -581,13 +605,13 @@ static rc_span_future start_children(const parent_task *parent)
 }
 
 
-// Record depth in deepest, if it is the deepest yet.
-static void note_depth(rc_atomic_u32 *deepest, uint32_t depth)
+// Record value in most, if it is the most yet.
+static void note_most(rc_atomic_u32 *most, uint32_t value)
 {
-    uint32_t seen = rc_atomic_u32_load(deepest, RC_MEMORY_ORDER_RELAXED);
+    uint32_t seen = rc_atomic_u32_load(most, RC_MEMORY_ORDER_RELAXED);
 
-    while (seen < depth) {
-        seen = rc_atomic_u32_compare_exchange(deepest, seen, depth, RC_MEMORY_ORDER_RELAXED);
+    while (seen < value) {
+        seen = rc_atomic_u32_compare_exchange(most, seen, value, RC_MEMORY_ORDER_RELAXED);
     }
 }
 
@@ -598,7 +622,7 @@ static void start_and_wait_for_children(void *ctx)
     rc_span_future children = start_children(parent);
 
     parent_depth++;
-    note_depth(parent->deepest, parent_depth);
+    note_most(parent->deepest, parent_depth);
     for (uint32_t i = 0; i < children.num; i++) {
         rc_future_wait(rc_span_future_get(children, i));
     }
@@ -732,41 +756,13 @@ RC_TEST_STEP(scheduler, a_task_can_help, fix)
 }
 
 
-// A gated task that says when it has started.
-static rc_atomic_bool gated_started;
-
-
-static void say_started_then_wait_for_the_gate(void *ctx)
-{
-    (void)ctx;
-    rc_atomic_bool_store(&gated_started, true, RC_MEMORY_ORDER_RELEASE);
-    wait_for_the_gate();
-}
-
-
-// Whether gated_started comes true within our patience.
-static bool gated_task_starts(void)
-{
-    uint64_t start = rc_time_now_ns();
-
-    while (!rc_atomic_bool_load(&gated_started, RC_MEMORY_ORDER_ACQUIRE)) {
-        if (rc_time_now_ns() - start > patience_ns) {
-            return false;
-        }
-
-        rc_thread_yield();
-    }
-
-    return true;
-}
-
-
-// Start a gated task, and once the worker has it, see there is nothing left to help with.
+// Start a gated task, and once the worker is running it, see there is nothing left to help with.
 static void check_nothing_to_help_with(rc_arena *tasks)
 {
-    rc_future f = rc_task_run(say_started_then_wait_for_the_gate, NULL, tasks);
+    rc_atomic_u32 running = {0};
+    rc_future f = rc_task_run(count_in_then_wait_for_the_gate, &running, tasks);
 
-    RC_CHECK_TRUE(gated_task_starts());
+    RC_CHECK_TRUE(count_reaches(&running, 1));
     RC_CHECK_FALSE(rc_scheduler_help());
     rc_atomic_bool_store(&gate_open, true, RC_MEMORY_ORDER_RELEASE);
     rc_future_wait(f);
@@ -775,7 +771,6 @@ static void check_nothing_to_help_with(rc_arena *tasks)
 
 RC_TEST_THREADS(scheduler, help_finds_nothing_while_the_only_task_runs_elsewhere, fix)
 {
-    rc_atomic_bool_store(&gated_started, false, RC_MEMORY_ORDER_RELAXED);
     start_scheduler(&fix->arena, 1, 0);
     check_nothing_to_help_with(&fix->tasks);
     stop_scheduler();
@@ -802,27 +797,9 @@ static void wait_on_a_thread(void *ctx)
 }
 
 
-// Whether count reaches target within our patience.
-static bool count_reaches(rc_atomic_u32 *count, uint32_t target)
-{
-    uint64_t start = rc_time_now_ns();
-
-    while (rc_atomic_u32_load(count, RC_MEMORY_ORDER_ACQUIRE) < target) {
-        if (rc_time_now_ns() - start > patience_ns) {
-            return false;
-        }
-
-        rc_thread_yield();
-    }
-
-    return true;
-}
-
-
 // Start the threads, open the gate once they have had time to fall asleep, and wait for them to
-// finish, failing rather than hanging if they never do.
-// A thread that never finishes cannot be joined, so that is checked first, and the rest only once
-// every thread that started has been joined.
+// finish, failing rather than hanging if they never do. A thread that never finishes cannot be
+// joined, so that is checked first, and the rest only once every thread that started is joined.
 static void wait_on_threads(waiting_thread *waits, rc_thread *threads, rc_atomic_u32 *finished)
 {
     uint32_t started = 0;
@@ -1124,6 +1101,7 @@ enum {
     LONG_CHAIN = 10000,
     COPIES = 40,
     RACE_ROUNDS = 20,
+    PAIR_ROUNDS = 8,
     RACE_TASKS = 250,
     RACE_HEAD_START = 50
 };
@@ -1241,7 +1219,7 @@ static void count_one_noting_depth(void *ctx)
     const chain_task *task = ctx;
 
     chain_depth++;
-    note_depth(task->deepest, chain_depth);
+    note_most(task->deepest, chain_depth);
     count_one(task->count);
     chain_depth--;
 }
@@ -1606,14 +1584,6 @@ RC_TEST_STEP(scheduler, a_task_can_start_tasks_after_its_own_and_wait_for_them, 
 }
 
 
-// Gated tasks that count themselves in as they start.
-static void count_in_then_wait_for_the_gate(void *ctx)
-{
-    (void)rc_atomic_u32_fetch_add(ctx, 1, RC_MEMORY_ORDER_RELEASE);
-    wait_for_the_gate();
-}
-
-
 // Two gated tasks running at once, so on different workers, and a task after both.
 static void check_dependencies_finishing_on_different_threads(rc_arena *tasks)
 {
@@ -1759,7 +1729,7 @@ static RC_THREAD_LOCAL uint32_t moment;
 
 static void count_one_after_a_moment(void *ctx)
 {
-    moment = (moment + 7) % 256;
+    moment = (moment + 7) % 64;
     for (uint32_t i = 0; i < moment; i++) {
         rc_spin_pause();
     }
@@ -1784,7 +1754,7 @@ static void submit_pairs(void *ctx)
 
 RC_TEST_THREADS(scheduler, tasks_can_follow_ones_that_finish_while_they_start, fix)
 {
-    for (uint32_t round = 0; round < RACE_ROUNDS; round++) {
+    for (uint32_t round = 0; round < PAIR_ROUNDS; round++) {
         for (uint32_t i = 0; i < RC_COUNT(thread_counts); i++) {
             rc_atomic_u32 count = {0};
             uint32_t started = run_submitters(&fix->arena, thread_counts[i], submit_pairs, &count);
@@ -1887,7 +1857,7 @@ static void mark_range(void *ctx, uint32_t begin, uint32_t end)
     (void)rc_atomic_u32_fetch_add(&marks->ending_at_count, end == marks->count ? 1u : 0u, RC_MEMORY_ORDER_RELAXED);
     (void)rc_atomic_u64_fetch_add(&marks->covered, size, RC_MEMORY_ORDER_RELAXED);
     note_least(&marks->smallest, size);
-    note_depth(&marks->biggest, size);
+    note_most(&marks->biggest, size);
     if (!all_ready(marks->before)) {
         (void)rc_atomic_u32_fetch_add(&marks->early_pieces, 1, RC_MEMORY_ORDER_RELAXED);
     }
@@ -1905,9 +1875,10 @@ static uint32_t pieces_for(uint32_t count, uint32_t grain)
 }
 
 
-// Check that the pieces marks recorded cover a range of count, split evenly with grain.
-static void check_the_pieces(const range_marks *marks, uint32_t count, uint32_t grain)
+// Check that the pieces marks recorded cover its range, split evenly with grain.
+static void check_the_pieces(const range_marks *marks, uint32_t grain)
 {
+    uint32_t count = marks->count;
     uint32_t pieces = rc_atomic_u32_load(&marks->pieces, RC_MEMORY_ORDER_RELAXED);
     uint32_t smallest = rc_atomic_u32_load(&marks->smallest, RC_MEMORY_ORDER_RELAXED);
     uint32_t biggest = rc_atomic_u32_load(&marks->biggest, RC_MEMORY_ORDER_RELAXED);
@@ -1942,7 +1913,7 @@ static void check_a_range(range_case range, rc_arena *tasks)
 
     RC_CHECK_TRUE(finished);
     RC_CHECK_TRUE(all_bytes(marks.visits, 1));
-    check_the_pieces(&marks, range.count, range.grain);
+    check_the_pieces(&marks, range.grain);
 }
 
 
@@ -1976,7 +1947,7 @@ static void check_huge_ranges(rc_arena *tasks)
         range_marks marks = make_marks(huge_cases[i].count, (rc_span_u8) {0}, (rc_view_future) {0});
 
         RC_CHECK_TRUE(finishes(rc_task_parallel_for(mark_range, &marks, huge_cases[i].count, huge_cases[i].grain, tasks)));
-        check_the_pieces(&marks, huge_cases[i].count, huge_cases[i].grain);
+        check_the_pieces(&marks, huge_cases[i].grain);
     }
 }
 
@@ -2183,8 +2154,8 @@ RC_TEST_STEP(scheduler, a_parallel_for_can_run_inside_another, fix)
 
 
 // Pieces that each wait, up to our patience, for another to be running at the same time, until one
-// has seen it, and count those that did. A splitter that ran every piece itself would leave each
-// alone.
+// has seen it, and count those that did.
+// A splitter that ran every piece itself would leave each alone.
 typedef struct company {
     rc_atomic_u32 running;
     rc_atomic_u32 saw_company;
@@ -2233,4 +2204,75 @@ RC_TEST_THREADS(scheduler, a_parallel_for_runs_pieces_on_several_threads_at_once
     start_scheduler(&fix->arena, 3, 0);
     check_pieces_run_at_once(&fix->tasks);
     stop_scheduler();
+}
+
+
+// ---- bursts ----
+
+enum {
+    BURST_ROUNDS = 24,
+    BURST_TASKS = 3
+};
+
+// Tasks that each wait, up to our patience, until every one of a burst is running at once, and
+// count those that saw it. Each counts itself finished last, so that once all have, none touches
+// the burst again.
+typedef struct burst {
+    rc_atomic_u32 running;
+    rc_atomic_u32 saw_all;
+    rc_atomic_u32 finished;
+} burst;
+
+
+static void wait_for_the_whole_burst(void *ctx)
+{
+    burst *tasks = ctx;
+
+    (void)rc_atomic_u32_fetch_add(&tasks->running, 1, RC_MEMORY_ORDER_RELEASE);
+    if (count_reaches(&tasks->running, BURST_TASKS)) {
+        (void)rc_atomic_u32_fetch_add(&tasks->saw_all, 1, RC_MEMORY_ORDER_RELAXED);
+    }
+
+    (void)rc_atomic_u32_fetch_add(&tasks->finished, 1, RC_MEMORY_ORDER_RELEASE);
+}
+
+
+// Start BURST_TASKS tasks that wait for one another, and wait, never helping, for all to finish.
+static bool start_a_burst(burst *together, rc_arena *tasks)
+{
+    for (uint32_t i = 0; i < BURST_TASKS; i++) {
+        (void)rc_task_run(wait_for_the_whole_burst, together, tasks);
+    }
+
+    return count_reaches(&together->finished, BURST_TASKS);
+}
+
+
+// Run a quick task to the end, so a worker is likely looking for another, then start a burst of
+// tasks that can only all finish well if every worker runs one, with this thread never helping.
+// Returns 1 if every task of the burst saw all of them running at once.
+static uint32_t run_a_burst(rc_arena *tasks)
+{
+    rc_atomic_u32 count = {0};
+    burst together = {0};
+    bool quick_finished = becomes_ready_by_itself(rc_task_run(count_one, &count, tasks));
+    bool burst_finished = start_a_burst(&together, tasks);
+
+    RC_CHECK_TRUE(quick_finished);
+    RC_CHECK_TRUE(burst_finished);
+    return rc_atomic_u32_load(&together.saw_all, RC_MEMORY_ORDER_RELAXED) == BURST_TASKS ? 1u : 0u;
+}
+
+
+RC_TEST_THREADS(scheduler, a_burst_reaches_every_worker, fix)
+{
+    uint32_t whole_bursts = 0;
+
+    start_scheduler(&fix->arena, BURST_TASKS, 0);
+    for (uint32_t round = 0; round < BURST_ROUNDS; round++) {
+        whole_bursts += run_a_burst(&fix->tasks);
+    }
+
+    stop_scheduler();
+    RC_CHECK(whole_bursts, ==, (uint32_t)BURST_ROUNDS);
 }

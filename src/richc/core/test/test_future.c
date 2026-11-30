@@ -530,8 +530,7 @@ static uint32_t one_if_before_finished(void *ctx)
 }
 
 
-// An untyped task after a typed one, a typed task after an untyped one, and one after a list of
-// both.
+// An untyped task after a typed one, a typed task after an untyped one, and one after both.
 static void check_typed_and_untyped_mix(rc_arena *tasks)
 {
     rc_future_u32 typed = rc_task_u32_run(triple, keep_u32(1, tasks), tasks);
@@ -662,4 +661,64 @@ static void check_a_result_read_on_another_thread(rc_arena *tasks)
 RC_TEST_THREADS(future, a_result_can_be_read_on_any_thread, fix)
 {
     for_each_thread_count(check_a_result_read_on_another_thread, fix);
+}
+
+
+// ---- typed futures and parallel for ----
+
+// A range of values, filled by a parallel for after a typed task that gives the first, and
+// added up by a typed task after the parallel for.
+typedef struct filled_range {
+    rc_future_u32 first;
+    rc_span_u32 values;
+} filled_range;
+
+
+static void fill_from_first(void *ctx, uint32_t begin, uint32_t end)
+{
+    const filled_range *range = ctx;
+    uint32_t first = rc_future_u32_is_ready(range->first) ? rc_future_u32_get(range->first) : not_ready;
+
+    for (uint32_t i = begin; i < end; i++) {
+        rc_span_u32_set(range->values, i, first == not_ready ? not_ready : first + i);
+    }
+}
+
+
+static uint32_t add_up_range(void *ctx)
+{
+    const filled_range *range = ctx;
+    uint32_t total = 0;
+
+    for (uint32_t i = 0; i < range->values.num; i++) {
+        uint32_t value = rc_span_u32_get(range->values, i);
+
+        if (value == not_ready) {
+            return not_ready;
+        }
+
+        total += value;
+    }
+
+    return total;
+}
+
+
+static void check_typed_futures_around_a_parallel_for(rc_arena *tasks)
+{
+    filled_range range = {
+        .first = rc_task_u32_run(triple, keep_u32(10, tasks), tasks),
+        .values = rc_span_u32_make_zero(MANY, tasks)
+    };
+    rc_future filled = rc_task_parallel_for_after(fill_from_first, &range, MANY, 16, RC_FUTURES(range.first.any), tasks);
+    uint32_t total = rc_future_u32_get(rc_task_u32_run_after(add_up_range, &range, filled, tasks));
+
+    // 30 + 31 + ... + (30 + MANY - 1)
+    RC_CHECK(total, ==, (uint32_t)(MANY * 30 + MANY * (MANY - 1) / 2));
+}
+
+
+RC_TEST_STEP(future, typed_tasks_can_come_before_and_after_a_parallel_for, fix)
+{
+    for_each_thread_count(check_typed_futures_around_a_parallel_for, fix);
 }

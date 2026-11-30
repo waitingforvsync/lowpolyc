@@ -724,7 +724,9 @@ as ready for good once its task has finished.
   task's scratch be.
 - **The arena given with each task must outlive it,** as it holds the links
   to the tasks it comes after, and a typed task's result, which must last as
-  long as anything reads the future.
+  long as anything reads the future. Only the thread starting a task
+  allocates from its arena, so threads starting tasks into one arena need an
+  `rc_arena_ts`, locked around each call.
 - **Futures stay valid across deinit and a later init:** generations only go
   up, so an old future reads as ready rather than matching a new task.
 

@@ -3,7 +3,8 @@
 // Template for a typed future: the future of a task that returns a value, whose value get returns,
 // waiting for the task first if it has not finished.
 //
-//   RC_FUTURE_TYPE  the result type (required): any complete object type, unqualified
+//   RC_FUTURE_TYPE  the result type (required): any complete type a function can return, so not an
+//                   array, unqualified
 //   RC_FUTURE_NAME  the name suffix; defaults to RC_FUTURE_TYPE, which must then be one identifier.
 //                   A macro is expanded first, so bool, a macro for _Bool, needs another name
 //
@@ -98,7 +99,8 @@ static inline void RC_FUTURE_RUN_TASK_(void *ctx)
     task->value = task->fn(task->ctx);
 }
 
-// Start fn(ctx) once every one of after has finished, with the task and its result in arena.
+// Start fn(ctx) once every one of after's tasks has finished, with the task and its result in
+// arena.
 static inline RC_FUTURE_ RC_FUTURE_START_(RC_TASK_FN_ *fn, void *ctx, rc_view_future after, rc_arena *arena)
 {
     RC_FUTURE_TASK_ *task = rc_arena_alloc_aligned(arena, (uint32_t)sizeof(RC_FUTURE_TASK_), (uint32_t)alignof(RC_FUTURE_TASK_));
@@ -113,13 +115,15 @@ static inline RC_FUTURE_ RC_TASK_RUN_(RC_TASK_FN_ *fn, void *ctx, rc_arena *aren
     return RC_FUTURE_START_(fn, ctx, (rc_view_future) {0}, arena);
 }
 
-// Start fn(ctx) to run once after's task has finished, returning its future at once.
+// Start fn(ctx) to run once after's task has finished, returning its future at once. The scheduler
+// must be set up.
 static inline RC_FUTURE_ RC_TASK_RUN_AFTER_(RC_TASK_FN_ *fn, void *ctx, rc_future after, rc_arena *arena)
 {
     return RC_FUTURE_START_(fn, ctx, rc_view_future_from_ptr(&after, 1), arena);
 }
 
 // Start fn(ctx) to run once every one of after's tasks has finished, returning its future at once.
+// The scheduler must be set up.
 static inline RC_FUTURE_ RC_TASK_RUN_AFTER_MULTIPLE_(RC_TASK_FN_ *fn, void *ctx, rc_view_future after, rc_arena *arena)
 {
     return RC_FUTURE_START_(fn, ctx, after, arena);

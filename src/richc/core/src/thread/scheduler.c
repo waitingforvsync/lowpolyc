@@ -5,7 +5,7 @@
 // of leading zeros. Free slots form a list, and tasks waiting to run form a queue, linked both
 // ways: workers and helpers take from the front, the oldest, and a thread waiting for a future
 // takes that future's own task out of the middle, or else the newest from the back. Each has a
-// mutex, held only for a few instructions.
+// mutex, held briefly, apart from while the table grows.
 //
 // Finishing a task moves its slot's generation on, which is what makes its futures ready, and then
 // frees the slot. Each init starts every slot above the highest generation the last one reached,
@@ -14,7 +14,9 @@
 // Every thread that sleeps does so on one word, the epoch, which moves on whenever a sleeper may
 // have something to wake for: a task to run, or for a waiter, a task finishing. A sleeper counts
 // itself before its last look for either, and whoever makes one checks the count after, so one
-// always sees the other.
+// always sees the other. Before it sleeps, an idle worker spends a moment looking for a task, one
+// worker at a time, and while one looks, starting a task wakes nobody, which saves a syscall for
+// every task in a quick run of them.
 //
 // A task started after others counts them down as they finish, and joins the queue at zero. Each
 // slot keeps a list of links from the tasks waiting for it, which come from those tasks' arenas,
@@ -33,13 +35,17 @@
 #include "platform/futex.h"
 #include "richc/math/math.h"
 #include "richc/thread/mutex.h"
+#include "richc/thread/spinlock.h"
 #include "richc/thread/thread.h"
+#include "richc/time.h"
 
 enum {
     RC_SCHEDULER_PIECES_PER_THREAD = 4,   // for a parallel for left to size its own pieces
     RC_SCHEDULER_DEFAULT_SLOTS = 4096,
-    RC_SCHEDULER_FEWEST_SLOTS = 16,   // the first chunk is never smaller
-    RC_SCHEDULER_CHUNKS = 32
+    RC_SCHEDULER_FEWEST_SLOTS = 16,       // the first chunk is never smaller
+    RC_SCHEDULER_CHUNKS = 32,
+    RC_SCHEDULER_SPIN_NS = 50000,         // how long an idle worker looks for a task before it sleeps
+    RC_SCHEDULER_MOST_SPINS = 2048        // and how many times at most, should the clock be coarse
 };
 
 // A task waiting for another, on the other's list. Links live in the waiting tasks' own arenas,
@@ -87,8 +93,8 @@ typedef struct rc_scheduler {
     rc_arena *arena;
     rc_span_thread workers;
     uint32_t started_workers;   // those of them that would start
-    uint32_t chunk_shift;   // the first chunk holds 2^chunk_shift slots
-    uint64_t gen_base;      // every slot's first generation, for this init
+    uint32_t chunk_shift;       // the first chunk holds 2^chunk_shift slots
+    uint64_t gen_base;          // every slot's first generation, for this init
     bool is_running;
 
     // Guards the arena, the table growing, the free list and the spare scratch arenas
@@ -103,8 +109,10 @@ typedef struct rc_scheduler {
     uint32_t queue_head;   // the oldest
     uint32_t queue_tail;   // the newest
 
+    rc_atomic_u32 queued;     // tasks in the queue, changed under its lock and read without it
     rc_atomic_u32 pending;    // tasks started and not finished
     rc_atomic_u32 epoch;      // what every sleeper sleeps on
+    rc_atomic_u32 spinners;   // idle workers looking for a task before they sleep
     rc_atomic_u32 sleepers;   // threads asleep on the epoch, or about to be
     rc_atomic_u32 waiters;    // those of them waiting for tasks to finish
     rc_atomic_bool is_stopping;
@@ -115,7 +123,8 @@ static rc_scheduler rc_sched;
 // The first generation of every slot at the next init: even, and above any generation so far.
 static uint64_t rc_scheduler_next_gen = 2;
 
-// The scratch arena of the task this thread is running, or NULL.
+// This thread's scratch arena: a worker's for good, any other thread's while it runs a task, and
+// NULL otherwise.
 static RC_THREAD_LOCAL rc_task_scratch_arena *rc_scheduler_thread_scratch;
 
 
@@ -256,9 +265,16 @@ static void rc_scheduler_tick(void)
 }
 
 
-// Wake a sleeper, if there is one, as there is a task to run.
+// Wake a sleeper, if there is one, as there is a task to run, unless a worker is looking for one
+// already. Then the task uses that worker's look up, so a worker held up while it looks lets only
+// one task go without a wake. A worker that stops looking checks the queue again before it sleeps,
+// so it cannot miss the task either way.
 static void rc_scheduler_wake_for_work(void)
 {
+    if (rc_atomic_u32_compare_exchange(&rc_sched.spinners, 1, 0, RC_MEMORY_ORDER_SEQ_CST) == 1) {
+        return;
+    }
+
     if (rc_atomic_u32_load(&rc_sched.sleepers, RC_MEMORY_ORDER_SEQ_CST) != 0) {
         rc_scheduler_tick();
         (void)rc_futex_wake_one(&rc_sched.epoch);
@@ -266,7 +282,9 @@ static void rc_scheduler_wake_for_work(void)
 }
 
 
-// Wake every waiter, if there are any, as a task has finished.
+// Wake every waiter, if there are any, as a task has finished. Idle workers share the word, so they
+// wake too, one looks for work for a moment and they go back to sleep, but measured, that comes to
+// syscalls for a few percent of tasks, too few to be worth a second word.
 static void rc_scheduler_wake_waiters(void)
 {
     if (rc_atomic_u32_load(&rc_sched.waiters, RC_MEMORY_ORDER_SEQ_CST) != 0) {
@@ -287,6 +305,7 @@ static void rc_scheduler_locked_push(uint32_t index)
     slot->prev = rc_sched.queue_tail;
     slot->next = RC_INDEX_NONE;
     slot->is_queued = true;
+    (void)rc_atomic_u32_fetch_add(&rc_sched.queued, 1, RC_MEMORY_ORDER_SEQ_CST);
     if (rc_sched.queue_tail == RC_INDEX_NONE) {
         rc_sched.queue_head = index;
     } else {
@@ -315,6 +334,7 @@ static uint32_t rc_scheduler_locked_unlink(uint32_t index)
     }
 
     slot->is_queued = false;
+    (void)rc_atomic_u32_fetch_sub(&rc_sched.queued, 1, RC_MEMORY_ORDER_SEQ_CST);
     return index;
 }
 
@@ -373,10 +393,10 @@ static uint32_t rc_scheduler_take_for(const void *ctx)
 }
 
 
+// Whether the queue has a task. The count changes under the queue's lock, but is read without it.
 static bool rc_scheduler_has_queued(void)
 {
-    rc_mutex_lock(&rc_sched.queue_lock);
-    return rc_scheduler_unlock_u32(&rc_sched.queue_lock, rc_sched.queue_head) != RC_INDEX_NONE;
+    return rc_atomic_u32_load(&rc_sched.queued, RC_MEMORY_ORDER_SEQ_CST) != 0;
 }
 
 
@@ -586,15 +606,94 @@ static bool rc_scheduler_is_stopping(const void *ctx)
 }
 
 
-// What each worker runs: tasks, oldest first, until the scheduler stops.
+// Take the oldest task if the queue looks to have one, without taking its lock otherwise.
+static uint32_t rc_scheduler_take_oldest_if_any(void)
+{
+    return rc_scheduler_has_queued() ? rc_scheduler_take_oldest(NULL) : RC_INDEX_NONE;
+}
+
+
+// Whether a worker that began looking for a task at start, and has looked spins times, should
+// look again. Once a task has used its look up, it stops, or other workers would take to looking
+// too. It checks the queue again on its way to sleep, so still finds the task if nobody has.
+static bool rc_scheduler_keeps_spinning(uint64_t start, uint32_t spins)
+{
+    if (spins >= RC_SCHEDULER_MOST_SPINS || rc_scheduler_is_stopping(NULL)) {
+        return false;
+    }
+
+    if (rc_atomic_u32_load(&rc_sched.spinners, RC_MEMORY_ORDER_SEQ_CST) == 0) {
+        return false;
+    }
+
+    return rc_time_now_ns() - start < RC_SCHEDULER_SPIN_NS;
+}
+
+
+// Look for a task until one turns up or it is time to stop, returning it or RC_INDEX_NONE.
+static uint32_t rc_scheduler_spin(void)
+{
+    uint64_t start = rc_time_now_ns();
+    uint32_t index = RC_INDEX_NONE;
+
+    for (uint32_t spins = 0; index == RC_INDEX_NONE && rc_scheduler_keeps_spinning(start, spins); spins++) {
+        rc_spin_pause();
+        index = rc_scheduler_take_oldest_if_any();
+    }
+
+    return index;
+}
+
+
+// Stop counting as a worker that looks, passing index on. A task may have used the look up already.
+static uint32_t rc_scheduler_stop_spinning(uint32_t index)
+{
+    (void)rc_atomic_u32_exchange(&rc_sched.spinners, 0, RC_MEMORY_ORDER_SEQ_CST);
+    return index;
+}
+
+
+// Look for a task for a while before sleeping, unless another worker is, so that one started
+// meanwhile needs no syscall to wake anybody. Returns the task, or RC_INDEX_NONE.
+static uint32_t rc_scheduler_spin_for_work(void)
+{
+    if (rc_atomic_u32_compare_exchange(&rc_sched.spinners, 0, 1, RC_MEMORY_ORDER_SEQ_CST) != 0) {
+        return RC_INDEX_NONE;
+    }
+
+    return rc_scheduler_stop_spinning(rc_scheduler_spin());
+}
+
+
+// The oldest task, looking for a while if there is none, or RC_INDEX_NONE.
+static uint32_t rc_scheduler_find_work(void)
+{
+    uint32_t index = rc_scheduler_take_oldest(NULL);
+
+    return index != RC_INDEX_NONE ? index : rc_scheduler_spin_for_work();
+}
+
+
+// What each worker runs: tasks, oldest first, until the scheduler stops. A task taken may have come
+// with more than anybody was woken for, so each worker that takes one while others wait wakes one
+// more, which brings a burst up to every worker.
 static void rc_scheduler_work(void *ctx)
 {
     (void)ctx;
     rc_scheduler_thread_scratch = rc_scheduler_borrow_scratch();
     while (!rc_scheduler_is_stopping(NULL)) {
-        if (!rc_scheduler_run_one(rc_scheduler_take_oldest, NULL)) {
+        uint32_t index = rc_scheduler_find_work();
+
+        if (index == RC_INDEX_NONE) {
             rc_scheduler_sleep(rc_scheduler_is_stopping, NULL, false);
+            continue;
         }
+
+        if (rc_scheduler_has_queued()) {
+            rc_scheduler_wake_for_work();
+        }
+
+        rc_scheduler_run(index);
     }
 
     rc_scheduler_return_scratch(rc_scheduler_thread_scratch);
