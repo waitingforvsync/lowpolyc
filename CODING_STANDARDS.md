@@ -279,7 +279,9 @@ core. Nothing outside the platform backends knows which target it is running on.
   `RC_STATIC_ASSERT` in `richc/macros.h` rather than silently.
 - **No unaligned access through casts.** It works on wasm and x86 but is
   undefined in C. Reinterpret bytes with `rc_memcpy` (it compiles to a single
-  load).
+  load). Records made only of `uint8_t` arrays align to a byte, so a view of
+  them may be cast from bytes anywhere; `RC_STATIC_ASSERT` their size and
+  their alignment of 1.
 - **Function pointers must match exactly.** Calling through a pointer of a
   different signature "works" on native but traps on wasm (`call_indirect`
   checks the type). Never cast between function pointer types.

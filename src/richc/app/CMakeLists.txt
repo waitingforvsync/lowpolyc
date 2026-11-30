@@ -2,12 +2,14 @@
 
 add_library(richc_app STATIC
     src/keys.c
+    src/font/ttf.c
     src/image/image.c
     include/richc/app/app.h
     include/richc/app/keys.h
     include/richc/gfx/gfx.h
     include/richc/image/image.h
     src/keys.h
+    src/font/ttf.h
     src/platform/gl_context.h
 )
 

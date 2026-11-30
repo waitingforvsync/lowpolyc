@@ -177,26 +177,53 @@ WebGPU sample.
 
 ### Decisions
 
-- **Everything is chosen up front.** The atlas is built in one call from a
-  TrueType font and a list of codepoint ranges (ASCII, Latin-1, or the
-  program's own). Nothing is added later, so the rectangle packer keeps no
-  free list between calls. A codepoint not built, or not in the font, draws as
-  the font's `.notdef` glyph, which is always built. If a program ever needs
-  more, it builds a whole new atlas.
-- **Codepoints come from UTF-8**, decoded with `rc_str_utf8_next`.
-- **Two lookups.** A codepoint finds its char, by binary search over the runs
-  the ranges made and then an index. A char is an advance and its quads. A
-  quad is an offset from the pen and a glyph, and a glyph is a rectangle in the
-  atlas, in texels. A space has no quads; a simple glyph has one.
-- **A composite glyph is drawn as one quad per component**, each reusing its
-  component's atlas entry, so e with an acute accent is the quads for e and
-  the accent. A component that is scaled, rotated or mirrored gets an atlas
-  entry of its own, still as its own quad. Where two components' outlines meet
-  edge to edge, blending them can show a faint seam; step 5 checks for it.
-- **Signed distance fields.** The spread is given in texels at the size the
-  atlas is built for, and each glyph is padded by `ceil(spread)` so its field
-  is fully outside at its border. Distances to quadratic curves come from
-  `rc_solve_cubic`, and the sign from the nonzero winding rule.
+- **One call builds a font.** `rc_font_make(font_data, &desc, atlas_arena,
+  arena, scratch)` takes the TrueType file's bytes, the size in pixels per em
+  (CSS's font-size) and the codepoints wanted, and returns the font's tables and
+  its atlas image. Reading TrueType and rasterising are private to it.
+- **Everything is chosen up front.** Nothing is added later, so the rectangle
+  packer keeps no free list between calls. A codepoint not built, or not in
+  the font, draws as the font's `.notdef` glyph, which is always built. If a
+  program ever needs more, it builds a whole new font.
+- **Codepoints are Unicode's**, as `rc_str_utf8_next` decodes them from UTF-8,
+  the only encoding richc supports. The desc lists inclusive ranges, in any
+  order and overlapping as they like. Named sets are macros of range
+  initialisers, so they combine at compile time: `RC_CODEPOINTS_ASCII`,
+  `_LATIN_1`, `_LATIN_9` and `_WINDOWS_1252` to begin with, each the Unicode
+  codepoints of the characters that encoding has. Latin-9's euro sign is
+  U+20AC, not its own byte 0xA4.
+- **Each entry ends where the next begins.** The font holds three views,
+  each allocated once at its exact size, whose entries hold indices rather
+  than views of their own. Each entry finds its end from the next one's
+  start, with a sentinel last:
+  - runs: a first codepoint and a first glyph, an index into the font's own
+    glyphs rather than a TrueType glyph number, so a run covers as many
+    codepoints as the next run's first glyph is ahead. Codepoints the font
+    lacks are left out, so a run ends at every gap;
+  - glyphs: an advance and a first quad, so a glyph's quads run to the next
+    glyph's first. Glyph 0 is `.notdef`, and a space has no quads;
+  - quads: a box relative to the pen and a rectangle of the atlas.
+
+  `rc_font_find` finds a codepoint's glyph index by binary search over the
+  runs, or 0.
+- **A composite glyph is drawn as one quad per simple glyph it flattens to.**
+  Each reuses that glyph's rectangle of the atlas, so e with an acute accent is
+  a quad over e's texels and one over the accent's. A component that is scaled,
+  rotated or mirrored gets a rectangle of its own, still as its own quad. Where
+  two components' outlines meet edge to edge, blending them can show a faint
+  seam; step 5 checks for it.
+- **Everything is in texels**: a texel of the atlas is a pixel at the size the
+  font was built for. The font keeps that size, the spread, and the atlas's
+  size, which outlives the image, for working out texture coordinates.
+  Drawing at another size scales by the drawn size over the built size. The
+  pen sits on the baseline with y down; ascent is the distance above the
+  baseline, descent below it, and the line gap the extra between lines.
+- **Signed distance fields.** The spread is chosen from the size: an eighth of
+  it, rounded up to whole texels and never under 2, kept in the font for the
+  shader. Each glyph is padded by the spread so its field is fully outside at
+  its border. Distances to quadratic curves come from `rc_solve_cubic`, and the
+  sign from the nonzero winding rule. A spread of the caller's choosing, for
+  outlines and glows, can come later without breaking anything.
 - **The pen is never snapped.** Advances and offsets are floats, so text sits
   at sub-pixel positions and draws at any scale.
 - **The shader works in texels.** It turns the sampled value into a distance
@@ -204,11 +231,11 @@ WebGPU sample.
   coordinates (`fwidth`), which hold under any scale, rotation or perspective.
   The derivative of the sampled value would be zero where the field has
   saturated, and kinked where it ridges.
-- **Memory.** Arenas follow lifetimes. The tables go in a long-lived arena,
-  each made once at its exact size. The atlas image goes in a short-lived one,
-  the same one that holds the TrueType bytes, which is released once the
-  texture is uploaded. Outlines, packing and everything else temporary live
-  in `scratch`. Images, like spans, have no release of their own.
+- **Memory.** Arenas follow lifetimes. The tables go in `arena`, which lives
+  as long as the font. The atlas image goes in `atlas_arena`, which can also
+  hold the TrueType bytes and is released once the texture is uploaded.
+  Outlines, packing and everything else temporary live in `scratch`. Images,
+  like spans, have no release of their own.
 - **The atlas size is automatic unless given.** It is the first size that
   fits, from a sequence of powers of two that are square or twice as wide as
   they are tall (256x256, 512x256, 512x512, 1024x512 and so on), up to
@@ -216,14 +243,17 @@ WebGPU sample.
 - **Rectangle packing is MaxRects with best short side fit**, all at once:
   the sizes are sorted longest side first internally, with a gap between
   rectangles and none at the edges.
-- **Glyphs are rasterised in parallel**, through `rc_task_parallel_for`. Each
-  writes only its own rectangle of the image.
-- **TrueType scope:** `glyf` outlines and `cmap` formats 4 and 12. No hinting,
-  CFF outlines or variable fonts; kerning comes later. Font data is untrusted:
-  it is validated, never trusted to be well formed.
+- **Glyphs are rasterised on one thread for now.** Each writes only its own
+  rectangle of the image, so `rc_task_parallel_for` can take over later.
+- **TrueType scope:** `glyf` outlines, both forms of `loca`, `cmap` formats 4
+  and 12, and composites, nested and point-matched included. Glyphs sit where
+  their left side bearings put them, as FreeType and HarfBuzz place them. No
+  hinting, CFF outlines or variable fonts; kerning comes later. Font data is
+  untrusted: it is validated, never trusted to be well formed.
 - **What the targets need.** WebGPU has no three-byte texture format, so RGB8
-  images are expanded to RGBA8 when uploaded. WebGL2 has no storage buffers, so
-  text is instanced quads from a vertex buffer, one instance per quad.
+  images are widened to RGBA8 before they are uploaded. WebGL2 has no storage
+  buffers, so text is instanced quads from a vertex buffer, one instance per
+  quad.
 
 ### Layout
 
@@ -231,29 +261,30 @@ WebGPU sample.
 |------|----------|
 | `core: include/richc/rect_pack.h` | Rectangle packing |
 | `app: include/richc/image/image.h` | CPU images: R8, RGB8 and RGBA8 |
-| `app: include/richc/font/ttf.h` | Reading TrueType fonts: tables, `cmap`, outlines |
-| `app: include/richc/font/sdf.h` | Rasterising one outline as a signed distance field |
-| `app: include/richc/font/font.h` | `rc_font`: building the atlas and its tables, and looking up codepoints |
+| `app: include/richc/font/font.h` | `rc_font`: building a font and its atlas, and looking up codepoints |
+| `app: src/font/ttf.h` | Private: reading TrueType fonts: tables, `cmap`, composites, outlines |
+| `app: src/font/sdf.h` | Private: rasterising one outline as a signed distance field |
 | `app: include/richc/gfx/text.h` | Drawing text |
 
 ### Steps
 
-The CPU work comes first, since it needs no GPU. Each step is followed by an
+The CPU work comes first, tested without a GPU. Each step is followed by an
 adversarial review.
 
 1. **Rectangle packing** in core (done).
-2. **Images.**
-3. **Reading TrueType**, tested on Roboto (Apache licensed) and on truncated
-   and corrupted fonts.
+2. **Images** (done).
+3. **Reading TrueType**, tested on Roboto (Apache licensed), on small fonts
+   the tests assemble for composites, and on truncated and corrupted fonts.
 4. **Signed distance fields** for one outline, tested on known shapes.
-5. **The font atlas**: runs, chars, quads, composites, packing and parallel
-   rasterising.
-6. **Buffers, shader modules, pipelines, bind groups and draws** in gfx, proven
-   by translating WebGPU's `helloTriangle` and `rotatingCube` samples.
+5. **The font**: runs, glyphs, quads, composites, packing and rasterising.
+6. **Buffers, shader modules, pipelines, bind groups and draws** in gfx, with
+   instanced vertex buffers, proven by translating WebGPU's `helloTriangle`
+   and `rotatingCube` samples.
 7. **Textures, samplers, `write_texture` and blending**, proven by
    `texturedCube` with a generated image until PNG loading exists.
 8. **Drawing text**: a pen with an origin and a scale, line breaks from the
    font's ascent, descent and line gap, and the SDF shader. A demo in lowpoly.
+   Rasterising in parallel comes with or after it.
 
 ## Shaders
 
