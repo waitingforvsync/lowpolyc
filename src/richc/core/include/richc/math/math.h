@@ -5,7 +5,7 @@
 // sqrtss and roundss on x86-64-v2, and i32.clz, i32.popcnt, f32.sqrt and f32.floor on wasm. IEEE
 // 754 makes the float ones exact or correctly rounded, so every target gives the same bits. MSVC
 // has no __builtin_*, so it uses the SSE4.1 intrinsics and does abs and copysign on the bits; the
-// overflow checks divide rather than use builtins, so it shares those.
+// overflow checks divide, or widen to 64 bits, rather than use builtins, so it shares those.
 //
 // Every function carries a type suffix, which also keeps them clear of the min and max macros that
 // windows.h defines. The unsuffixed name picks one by its first argument's type, so a type it
@@ -23,9 +23,15 @@
 #define rc_sgn(a)    _Generic((a), int32_t: rc_sgn_i32, int64_t: rc_sgn_i64)(a)
 #define rc_gcd(a, b) _Generic((a), int32_t: rc_gcd_i32, int64_t: rc_gcd_i64)(a, b)
 
-#define rc_add_overflows(a, b) _Generic((a), int64_t: rc_add_overflows_i64, uint64_t: rc_add_overflows_u64)(a, b)
-#define rc_sub_overflows(a, b) _Generic((a), int64_t: rc_sub_overflows_i64, uint64_t: rc_sub_overflows_u64)(a, b)
-#define rc_mul_overflows(a, b) _Generic((a), int64_t: rc_mul_overflows_i64, uint64_t: rc_mul_overflows_u64)(a, b)
+#define rc_add_overflows(a, b) \
+    _Generic((a), int32_t: rc_add_overflows_i32, uint32_t: rc_add_overflows_u32, int64_t: rc_add_overflows_i64, \
+                  uint64_t: rc_add_overflows_u64)(a, b)
+#define rc_sub_overflows(a, b) \
+    _Generic((a), int32_t: rc_sub_overflows_i32, uint32_t: rc_sub_overflows_u32, int64_t: rc_sub_overflows_i64, \
+                  uint64_t: rc_sub_overflows_u64)(a, b)
+#define rc_mul_overflows(a, b) \
+    _Generic((a), int32_t: rc_mul_overflows_i32, uint32_t: rc_mul_overflows_u32, int64_t: rc_mul_overflows_i64, \
+                  uint64_t: rc_mul_overflows_u64)(a, b)
 
 #define rc_deg_to_rad(degrees) _Generic((degrees), float: rc_deg_to_rad_f32, double: rc_deg_to_rad_f64)(degrees)
 #define rc_sqrt(x)             _Generic((x), float: rc_sqrt_f32, double: rc_sqrt_f64)(x)
@@ -274,6 +280,48 @@ static inline int64_t rc_gcd_i64(int64_t a, int64_t b)
 }
 
 // ---- overflow ----
+
+// True if a + b doesn't fit in a uint32_t.
+static inline bool rc_add_overflows_u32(uint32_t a, uint32_t b)
+{
+    return b > UINT32_MAX - a;
+}
+
+// True if a - b doesn't fit in a uint32_t: if it would be negative.
+static inline bool rc_sub_overflows_u32(uint32_t a, uint32_t b)
+{
+    return b > a;
+}
+
+// True if a * b doesn't fit in a uint32_t.
+static inline bool rc_mul_overflows_u32(uint32_t a, uint32_t b)
+{
+    return a != 0 && b > UINT32_MAX / a;
+}
+
+// True if a + b doesn't fit in an int32_t. The sum always fits in an int64_t.
+static inline bool rc_add_overflows_i32(int32_t a, int32_t b)
+{
+    int64_t sum = (int64_t)a + b;
+
+    return sum < INT32_MIN || sum > INT32_MAX;
+}
+
+// True if a - b doesn't fit in an int32_t. The difference always fits in an int64_t.
+static inline bool rc_sub_overflows_i32(int32_t a, int32_t b)
+{
+    int64_t difference = (int64_t)a - b;
+
+    return difference < INT32_MIN || difference > INT32_MAX;
+}
+
+// True if a * b doesn't fit in an int32_t. The product always fits in an int64_t.
+static inline bool rc_mul_overflows_i32(int32_t a, int32_t b)
+{
+    int64_t product = (int64_t)a * b;
+
+    return product < INT32_MIN || product > INT32_MAX;
+}
 
 // True if a + b doesn't fit in a uint64_t.
 static inline bool rc_add_overflows_u64(uint64_t a, uint64_t b)

@@ -125,6 +125,110 @@ RC_TEST(math, picking_integer_types)
 }
 
 
+RC_TEST(math, add_overflows_u32)
+{
+    RC_CHECK_FALSE(rc_add_overflows_u32(UINT32_MAX, 0));
+    RC_CHECK_FALSE(rc_add_overflows_u32(0, UINT32_MAX));
+    RC_CHECK_FALSE(rc_add_overflows_u32(UINT32_MAX - 1, 1));
+    RC_CHECK_TRUE(rc_add_overflows_u32(UINT32_MAX, 1));
+    RC_CHECK_TRUE(rc_add_overflows_u32(1, UINT32_MAX));
+    RC_CHECK_TRUE(rc_add_overflows_u32(UINT32_MAX, UINT32_MAX));
+}
+
+
+RC_TEST(math, sub_overflows_u32)
+{
+    RC_CHECK_FALSE(rc_sub_overflows_u32(0, 0));
+    RC_CHECK_FALSE(rc_sub_overflows_u32(UINT32_MAX, UINT32_MAX));
+    RC_CHECK_FALSE(rc_sub_overflows_u32(UINT32_MAX, 0));
+    RC_CHECK_TRUE(rc_sub_overflows_u32(0, 1));
+    RC_CHECK_TRUE(rc_sub_overflows_u32(UINT32_MAX - 1, UINT32_MAX));
+}
+
+
+RC_TEST(math, mul_overflows_u32)
+{
+    RC_CHECK_FALSE(rc_mul_overflows_u32(0, UINT32_MAX));
+    RC_CHECK_FALSE(rc_mul_overflows_u32(UINT32_MAX, 0));
+    RC_CHECK_FALSE(rc_mul_overflows_u32(UINT32_MAX, 1));
+    RC_CHECK_FALSE(rc_mul_overflows_u32(1, UINT32_MAX));
+    RC_CHECK_TRUE(rc_mul_overflows_u32(UINT32_MAX, 2));
+
+    // 2^16 squared is one past the top; 2^16 times 2^16 - 1 fits
+    RC_CHECK_TRUE(rc_mul_overflows_u32(0x10000u, 0x10000u));
+    RC_CHECK_FALSE(rc_mul_overflows_u32(0x10000u, 0xffffu));
+}
+
+
+RC_TEST(math, add_overflows_i32)
+{
+    RC_CHECK_FALSE(rc_add_overflows_i32(INT32_MAX, 0));
+    RC_CHECK_TRUE(rc_add_overflows_i32(INT32_MAX, 1));
+    RC_CHECK_TRUE(rc_add_overflows_i32(1, INT32_MAX));
+    RC_CHECK_FALSE(rc_add_overflows_i32(INT32_MIN, 0));
+    RC_CHECK_TRUE(rc_add_overflows_i32(INT32_MIN, -1));
+    RC_CHECK_TRUE(rc_add_overflows_i32(-1, INT32_MIN));
+    RC_CHECK_FALSE(rc_add_overflows_i32(INT32_MIN, INT32_MAX));
+    RC_CHECK_TRUE(rc_add_overflows_i32(INT32_MIN, INT32_MIN));
+    RC_CHECK_TRUE(rc_add_overflows_i32(INT32_MAX, INT32_MAX));
+}
+
+
+RC_TEST(math, sub_overflows_i32)
+{
+    RC_CHECK_FALSE(rc_sub_overflows_i32(INT32_MIN, 0));
+    RC_CHECK_TRUE(rc_sub_overflows_i32(INT32_MIN, 1));
+    RC_CHECK_FALSE(rc_sub_overflows_i32(INT32_MAX, 0));
+    RC_CHECK_TRUE(rc_sub_overflows_i32(INT32_MAX, -1));
+    RC_CHECK_FALSE(rc_sub_overflows_i32(INT32_MAX, INT32_MAX));
+    RC_CHECK_FALSE(rc_sub_overflows_i32(INT32_MIN, INT32_MIN));
+
+    // Negating INT32_MIN overflows, but -1 - INT32_MIN is exactly INT32_MAX
+    RC_CHECK_TRUE(rc_sub_overflows_i32(0, INT32_MIN));
+    RC_CHECK_FALSE(rc_sub_overflows_i32(-1, INT32_MIN));
+}
+
+
+RC_TEST(math, mul_overflows_i32)
+{
+    RC_CHECK_FALSE(rc_mul_overflows_i32(1000, 1000));
+    RC_CHECK_FALSE(rc_mul_overflows_i32(0, INT32_MIN));
+    RC_CHECK_FALSE(rc_mul_overflows_i32(INT32_MIN, 0));
+    RC_CHECK_FALSE(rc_mul_overflows_i32(INT32_MIN, 1));
+    RC_CHECK_FALSE(rc_mul_overflows_i32(INT32_MAX, -1));
+    RC_CHECK_TRUE(rc_mul_overflows_i32(INT32_MAX, 2));
+    RC_CHECK_TRUE(rc_mul_overflows_i32(INT32_MIN, -1));
+    RC_CHECK_TRUE(rc_mul_overflows_i32(-1, INT32_MIN));
+    RC_CHECK_TRUE(rc_mul_overflows_i32(INT32_MIN, 2));
+
+    // 46340 is the largest square root that fits
+    RC_CHECK_FALSE(rc_mul_overflows_i32(46340, 46340));
+    RC_CHECK_TRUE(rc_mul_overflows_i32(46341, 46341));
+    RC_CHECK_TRUE(rc_mul_overflows_i32(-46341, 46341));
+
+    // 2^31 is one past INT32_MAX, but -2^31 is INT32_MIN, whichever operand carries the sign
+    RC_CHECK_TRUE(rc_mul_overflows_i32(1 << 16, 1 << 15));
+    RC_CHECK_TRUE(rc_mul_overflows_i32(-(1 << 16), -(1 << 15)));
+    RC_CHECK_FALSE(rc_mul_overflows_i32(-(1 << 16), 1 << 15));
+    RC_CHECK_FALSE(rc_mul_overflows_i32(1 << 16, -(1 << 15)));
+}
+
+
+// Each overflow check picks the width of its first argument: 70000 squared fits in 64 bits but
+// not in 32.
+RC_TEST(math, overflow_checks_pick_their_width)
+{
+    RC_CHECK_TRUE(rc_mul_overflows((uint32_t)70000, (uint32_t)70000));
+    RC_CHECK_FALSE(rc_mul_overflows((uint64_t)70000, (uint64_t)70000));
+    RC_CHECK_TRUE(rc_mul_overflows((int32_t)70000, (int32_t)70000));
+    RC_CHECK_FALSE(rc_mul_overflows((int64_t)70000, (int64_t)70000));
+    RC_CHECK_TRUE(rc_add_overflows(UINT32_MAX, (uint32_t)1));
+    RC_CHECK_TRUE(rc_sub_overflows((uint32_t)0, (uint32_t)1));
+    RC_CHECK_TRUE(rc_add_overflows(INT32_MAX, 1));
+    RC_CHECK_TRUE(rc_sub_overflows(INT32_MIN, 1));
+}
+
+
 RC_TEST(math, add_overflows_u64)
 {
     RC_CHECK_FALSE(rc_add_overflows_u64(UINT64_MAX, 0));
