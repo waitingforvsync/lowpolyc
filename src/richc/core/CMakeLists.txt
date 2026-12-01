@@ -15,7 +15,6 @@ add_library(richc STATIC
     src/str_parse.c
     src/str_parse_float.c
     src/str_utf8.c
-    src/zip/inflate.c
     src/math/acos_f32.c
     src/math/acos_f64.c
     src/math/asin_f32.c
@@ -64,6 +63,7 @@ add_library(richc STATIC
     src/thread/semaphore.c
     src/thread/thread.c
     src/thread/tls.c
+    src/zip/inflate.c
     include/richc/arena.h
     include/richc/arena_ts.h
     include/richc/array.template.h

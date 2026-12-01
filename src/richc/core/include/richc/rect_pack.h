@@ -23,7 +23,9 @@
 #include "richc/math/array/vec2i.h"
 
 enum {
-    RC_RECT_PACK_MAX_SIZE = INT32_MAX / 2   // the most a side or the spacing may be, so they add
+    // Every side, the container's too, and the spacing must be from 0 to this, so that an edge
+    // moved by the spacing can't overflow
+    RC_RECT_PACK_MAX_SIZE = INT32_MAX / 2
 };
 
 // Where a set of rectangles went.
@@ -32,10 +34,8 @@ typedef struct rc_rect_pack_result {
     bool packed;               // false if they did not all fit, when positions is {0}
 } rc_rect_pack_result;
 
-// Place every one of sizes in a container of the size given, at least spacing apart. A size with
-// no width or no height takes no room, and goes at (0, 0). The positions go in arena, and
-// everything temporary in scratch. If they don't all fit, arena is left as it was. Every side, and
-// spacing, must be from 0 to RC_RECT_PACK_MAX_SIZE.
+// Place each of sizes in container, at least spacing apart; one with no width or height goes at
+// (0, 0). The positions go in arena, which is left as it was if they don't all fit.
 rc_rect_pack_result rc_rect_pack(rc_view_vec2i sizes, rc_vec2i container, int32_t spacing, rc_arena *arena, rc_arena scratch);
 
 #endif // RC_RECT_PACK_H_

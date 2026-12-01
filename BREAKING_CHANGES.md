@@ -763,6 +763,9 @@ scratch arena after the output's.
 | `rc_zip_inflate_result.error` an `rc_zip_error` | a `uint8_t` | holding an `rc_zip_error`, as struct members never have enum types |
 | none | `RC_ZIP_ERROR_TOO_LARGE` | output that would reach 4 GiB, which used to trap in the array |
 
+- **A zlib header asking for a window over 32 KiB** (CINFO above 7) is
+  `RC_ZIP_ERROR_BAD_HEADER`, as RFC 1950 and zlib have it. The old decoder,
+  which keeps no window, took it.
 - **A fixed block using distance code 30 or 31** is `RC_ZIP_ERROR_BAD_DATA`,
   as in zlib. The old decoder read on past it, and usually reported
   `RC_ZIP_ERROR_TRUNCATED`.

@@ -26,9 +26,9 @@
 
 typedef enum rc_zip_error {
     RC_ZIP_ERROR_NONE = 0,
-    RC_ZIP_ERROR_BAD_DATA,    // malformed DEFLATE: a bad block type, Huffman code, length or distance
+    RC_ZIP_ERROR_BAD_DATA,    // malformed DEFLATE: a bad block type, code, length or distance
     RC_ZIP_ERROR_TRUNCATED,   // the input ended part way through
-    RC_ZIP_ERROR_BAD_HEADER,  // zlib: not DEFLATE, a bad header check, or a preset dictionary
+    RC_ZIP_ERROR_BAD_HEADER,  // zlib: not DEFLATE, too big a window, a bad check, or a dictionary
     RC_ZIP_ERROR_CHECKSUM,    // zlib: the Adler-32 does not match the output
     RC_ZIP_ERROR_TOO_LARGE    // the output would reach 4 GiB
 } rc_zip_error;

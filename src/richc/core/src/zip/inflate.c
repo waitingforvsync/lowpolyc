@@ -29,16 +29,46 @@ enum {
     RC_INFLATE_LENGTH_CODES = 29,
     RC_INFLATE_FAST_BITS = 10,        // codes this long or shorter are decoded with one lookup
     RC_INFLATE_FAST_SIZE = 1 << RC_INFLATE_FAST_BITS,
+
     // The bits of a fast entry's symbol, under its length. The highest symbol, past every alphabet,
     // stands for bits that are no code, and its entry uses as many bits as the longest code
     RC_INFLATE_SYMBOL_BITS = 9,
     RC_INFLATE_BAD_SYMBOL = (1 << RC_INFLATE_SYMBOL_BITS) - 1,
     RC_INFLATE_BAD_ENTRY = RC_INFLATE_MAX_BITS << RC_INFLATE_SYMBOL_BITS | RC_INFLATE_BAD_SYMBOL,
     RC_INFLATE_REFILLED = 56,         // the fewest bits a refill leaves in the buffer
-    RC_INFLATE_SYMBOL_NEED = 48,      // the most bits a symbol takes: 15 + 5 extra, distance 15 + 13
+    RC_INFLATE_SYMBOL_NEED = 48,      // the most bits a symbol takes: 15 + 5, then 15 + 13
     RC_INFLATE_MIN_CAPACITY = 256,    // the output's capacity when the caller gives less
     RC_INFLATE_ADLER_MODULUS = 65521,
-    RC_INFLATE_ADLER_RUN = 5552       // the most bytes whose weighted sum stays under 2^32
+    RC_INFLATE_ADLER_RUN = 5552,      // the most bytes whose weighted sum stays under 2^32
+    RC_INFLATE_STORED_HEADER = 4,     // a stored block's length and its complement
+
+    // Block types (RFC 1951 3.2.3)
+    RC_INFLATE_BLOCK_STORED = 0,
+    RC_INFLATE_BLOCK_FIXED = 1,
+    RC_INFLATE_BLOCK_DYNAMIC = 2,
+
+    // Where the fixed literal code's lengths change (RFC 1951 3.2.6), and its distances' length
+    RC_INFLATE_FIXED_FIRST_9_BITS = 144,
+    RC_INFLATE_FIXED_FIRST_8_BITS = 280,  // of the lengths, after the 7-bit ones
+    RC_INFLATE_FIXED_DISTANCE_BITS = 5,
+
+    // A dynamic block's header counts, each sent as how many more than the fewest (RFC 1951 3.2.7)
+    RC_INFLATE_MIN_LITERALS = 257,
+    RC_INFLATE_MIN_DISTANCES = 1,
+    RC_INFLATE_MIN_CODE_LENGTHS = 4,
+
+    // The code-length alphabet's symbols past the lengths themselves
+    RC_INFLATE_REPEAT_PREVIOUS = 16,  // the length before, 3 to 6 times
+    RC_INFLATE_REPEAT_ZERO = 17,      // 3 to 10 zeros
+    RC_INFLATE_REPEAT_ZERO_LONG = 18, // 11 to 138 zeros
+
+    // The zlib wrapper (RFC 1950 2.2)
+    RC_INFLATE_ZLIB_HEADER = 2,
+    RC_INFLATE_ZLIB_TRAILER = 4,      // the Adler-32
+    RC_INFLATE_ZLIB_DEFLATE = 8,      // the compression method
+    RC_INFLATE_ZLIB_MAX_WINDOW = 7,   // the largest window, as log2 of its size less 8: 32 KiB
+    RC_INFLATE_ZLIB_CHECK = 31,       // the header, as a 16-bit number, is a multiple of this
+    RC_INFLATE_ZLIB_DICTIONARY = 0x20 // the flag for a preset dictionary
 };
 
 // The input as a stream of bits, least significant first.
@@ -73,6 +103,13 @@ typedef struct rc_inflate_tables {
     rc_inflate_codes codes;           // the block's literal and distance codes
     rc_inflate_huffman code_lengths;  // the code a dynamic block's code lengths are sent in
 } rc_inflate_tables;
+
+// The two sums of an Adler-32 (RFC 1950): of the bytes, plus 1, and of the first sum after each
+// byte, both modulo 65521.
+typedef struct rc_inflate_adler {
+    uint32_t byte_sum;
+    uint32_t sum_of_sums;
+} rc_inflate_adler;
 
 // What one symbol of the code-length alphabet stands for: repeat copies of value.
 typedef struct rc_inflate_run {
@@ -109,6 +146,7 @@ static const uint8_t rc_inflate_distance_extra[RC_INFLATE_MAX_DISTANCES] = {
     7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
 };
 
+
 // ---- bits ----
 
 // The 64-bit little-endian number in the first 8 bytes of bytes, which compilers make one load.
@@ -119,6 +157,7 @@ static uint64_t rc_inflate_read_u64(rc_view_bytes bytes)
     for (uint32_t i = 0; i < 8; i++) {
         value |= (uint64_t)rc_view_bytes_get(bytes, i) << (8 * i);
     }
+
     return value;
 }
 
@@ -135,26 +174,34 @@ static rc_inflate_bits rc_inflate_refill_slow(rc_inflate_bits bits)
         bits.next += has_byte ? 1 : 0;
         bits.zeros += has_byte ? 0 : 8;
     }
+
     return bits;
 }
 
 
-// bits topped up to at least RC_INFLATE_REFILLED bits. While the input has 8 bytes left, they are
-// read at once, and only the whole bytes that fit are counted as taken: the bits above count are
-// then the next bytes of input, which the next refill puts in the same place. The refills take
-// and return bits by value, so that the buffer can stay in registers in the loops that call them.
-static rc_inflate_bits rc_inflate_refill(rc_inflate_bits bits)
+// bits topped up from the next 8 bytes of input, which it has, read at once. Only the whole bytes
+// that fit are counted as taken: the bits above count are then the next bytes of input, which the
+// next refill puts in the same place.
+static rc_inflate_bits rc_inflate_refill_fast(rc_inflate_bits bits)
 {
     uint32_t taken = (63 - bits.count) / 8;
-
-    if (bits.input.num - bits.next < 8) {
-        return rc_inflate_refill_slow(bits);
-    }
 
     bits.buffer |= rc_inflate_read_u64(rc_view_bytes_drop_first(bits.input, bits.next)) << bits.count;
     bits.next += taken;
     bits.count += taken * 8;
     return bits;
+}
+
+
+// bits topped up to at least RC_INFLATE_REFILLED bits. The refills take and return bits by value,
+// so that the buffer can stay in registers in the loops that call them.
+static rc_inflate_bits rc_inflate_refill(rc_inflate_bits bits)
+{
+    if (bits.input.num - bits.next < 8) {
+        return rc_inflate_refill_slow(bits);
+    }
+
+    return rc_inflate_refill_fast(bits);
 }
 
 
@@ -216,6 +263,7 @@ static uint32_t rc_inflate_read_u32_be(rc_view_bytes bytes, uint32_t index)
         (uint32_t)rc_view_bytes_get(bytes, index + 2) << 8 | rc_view_bytes_get(bytes, index + 3);
 }
 
+
 // ---- Huffman codes ----
 
 // code, length bits long, with its bits in reverse order: a code is sent most significant bit
@@ -227,17 +275,18 @@ static uint32_t rc_inflate_reverse(uint32_t code, uint32_t length)
     for (uint32_t i = 0; i < length; i++) {
         reversed = reversed << 1 | (code >> i & 1);
     }
+
     return reversed;
 }
 
 
-// Point the fast entries that start with bits, a code length bits long, at symbol: every entry
-// whose low length bits are the code, reversed, whatever the bits above them.
-static void rc_inflate_fast_fill(rc_inflate_huffman *code, uint32_t bits, uint32_t length, uint32_t symbol)
+// Point the fast entries that start with codeword, length bits long, at symbol: every entry whose
+// low length bits are the codeword, reversed, whatever the bits above them.
+static void rc_inflate_fast_fill(rc_inflate_huffman *code, uint32_t codeword, uint32_t length, uint32_t symbol)
 {
     uint16_t entry = (uint16_t)(length << RC_INFLATE_SYMBOL_BITS | symbol);
 
-    for (uint32_t index = rc_inflate_reverse(bits, length); index < RC_INFLATE_FAST_SIZE; index += 1u << length) {
+    for (uint32_t index = rc_inflate_reverse(codeword, length); index < RC_INFLATE_FAST_SIZE; index += 1u << length) {
         code->fast[index] = entry;
     }
 }
@@ -250,6 +299,7 @@ static void rc_inflate_fast_make(rc_inflate_huffman *code)
     uint32_t first = 0;
     uint32_t index = 0;
 
+    rc_memset(code->fast, 0, sizeof code->fast);
     for (uint32_t length = 1; length <= RC_INFLATE_FAST_BITS; length++) {
         uint32_t count = code->counts[length];
 
@@ -263,24 +313,36 @@ static void rc_inflate_fast_make(rc_inflate_huffman *code)
 }
 
 
-// Make code the canonical Huffman code with the given length for each symbol, 0 for a symbol not
-// used.
-static void rc_inflate_huffman_make(rc_inflate_huffman *code, rc_view_bytes lengths)
+// Fill code's counts from lengths, each from 0 to RC_INFLATE_MAX_BITS, with counts[0] counting the
+// symbols not used.
+static void rc_inflate_count_lengths(rc_inflate_huffman *code, rc_view_bytes lengths)
 {
-    uint16_t offsets[RC_INFLATE_MAX_BITS + 1] = {0};
-
     rc_memset(code->counts, 0, sizeof code->counts);
-    rc_memset(code->fast, 0, sizeof code->fast);
     for (uint32_t symbol = 0; symbol < lengths.num; symbol++) {
         code->counts[rc_view_bytes_get(lengths, symbol)]++;
     }
+}
 
-    code->longest = RC_INFLATE_MAX_BITS;
-    while (code->longest > 0 && code->counts[code->longest] == 0) {
-        code->longest--;
+
+// The length of code's longest code, or 0 if it has none.
+static uint32_t rc_inflate_longest(const rc_inflate_huffman *code)
+{
+    for (uint32_t length = RC_INFLATE_MAX_BITS; length > 0; length--) {
+        if (code->counts[length] != 0) {
+            return length;
+        }
     }
 
-    // Each length's symbols start after all the shorter lengths' symbols
+    return 0;
+}
+
+
+// Fill code's symbols from lengths and its counts: in order of length, then value, so each
+// length's symbols start after all the shorter lengths' symbols.
+static void rc_inflate_order_symbols(rc_inflate_huffman *code, rc_view_bytes lengths)
+{
+    uint16_t offsets[RC_INFLATE_MAX_BITS + 1] = {0};
+
     for (uint32_t length = 1; length < RC_INFLATE_MAX_BITS; length++) {
         offsets[length + 1] = (uint16_t)(offsets[length] + code->counts[length]);
     }
@@ -293,6 +355,15 @@ static void rc_inflate_huffman_make(rc_inflate_huffman *code, rc_view_bytes leng
             offsets[length]++;
         }
     }
+}
+
+
+// Make code the canonical Huffman code with the given length for each symbol, 0 for one not used.
+static void rc_inflate_huffman_make(rc_inflate_huffman *code, rc_view_bytes lengths)
+{
+    rc_inflate_count_lengths(code, lengths);
+    code->longest = rc_inflate_longest(code);
+    rc_inflate_order_symbols(code, lengths);
     rc_inflate_fast_make(code);
 }
 
@@ -307,6 +378,7 @@ static int32_t rc_inflate_space_left(const rc_inflate_huffman *code)
     for (uint32_t length = 1; length <= RC_INFLATE_MAX_BITS && left >= 0; length++) {
         left = left * 2 - code->counts[length];
     }
+
     return left;
 }
 
@@ -321,6 +393,7 @@ static bool rc_inflate_is_usable(const rc_inflate_huffman *code, uint32_t num)
     if (left <= 0) {
         return left == 0;
     }
+
     return num == (uint32_t)code->counts[0] + code->counts[1];
 }
 
@@ -347,6 +420,7 @@ static uint32_t rc_inflate_slow_entry(const rc_inflate_huffman *code, uint32_t n
         first = (first + count) << 1;
         value <<= 1;
     }
+
     return RC_INFLATE_BAD_ENTRY;
 }
 
@@ -370,6 +444,7 @@ static uint32_t rc_inflate_decode(rc_inflate_bits *bits, const rc_inflate_huffma
     rc_inflate_fill(bits, RC_INFLATE_MAX_BITS);
     return rc_inflate_decode_held(bits, code);
 }
+
 
 // ---- compressed blocks ----
 
@@ -400,7 +475,6 @@ static void rc_inflate_repeat(rc_span_bytes bytes, uint32_t from, uint32_t to, u
 static uint8_t rc_inflate_copy_back(rc_array_bytes *out, uint32_t length, uint32_t distance, rc_arena *arena)
 {
     uint32_t start = out->num;
-    uint32_t from = distance <= start ? start - distance : 0;
 
     if (distance > start) {
         return RC_ZIP_ERROR_BAD_DATA;
@@ -411,56 +485,58 @@ static uint8_t rc_inflate_copy_back(rc_array_bytes *out, uint32_t length, uint32
     }
 
     rc_array_bytes_push_n(out, length, arena);
-    rc_inflate_repeat(out->span, from, start, length);
+    rc_inflate_repeat(out->span, start - distance, start, length);
     return RC_ZIP_ERROR_NONE;
 }
 
 
-// The distance a distance code stands for: its base, plus the extra bits that follow the code.
-static uint32_t rc_inflate_distance(rc_inflate_bits *bits, uint32_t code)
+// The distance distance_code stands for: its base, plus the extra bits that follow the code.
+static uint32_t rc_inflate_distance(rc_inflate_bits *bits, uint32_t distance_code)
 {
-    return rc_inflate_distance_base[code] + rc_inflate_take_held(bits, rc_inflate_distance_extra[code]);
+    return rc_inflate_distance_base[distance_code] + rc_inflate_take_held(bits, rc_inflate_distance_extra[distance_code]);
 }
 
 
-// A back-reference of length bytes: read its distance, then copy.
+// A back-reference of length bytes: read its distance, then copy. The distance's extra bits are
+// not checked for overrunning until the next symbol: past the input they are zeros, the shortest
+// distance, so if that reaches back too far, every distance would.
 static uint8_t rc_inflate_copy(rc_inflate_bits *bits, const rc_inflate_huffman *distances, uint32_t length, rc_array_bytes *out,
                                rc_arena *arena)
 {
-    uint32_t code = rc_inflate_decode_held(bits, distances);
+    uint32_t distance_code = rc_inflate_decode_held(bits, distances);
 
     if (rc_inflate_overran(bits)) {
         return RC_ZIP_ERROR_TRUNCATED;
     }
 
     // A bad code is RC_INFLATE_BAD_SYMBOL, which is past the distances too
-    if (code >= RC_INFLATE_MAX_DISTANCES) {
+    if (distance_code >= RC_INFLATE_MAX_DISTANCES) {
         return RC_ZIP_ERROR_BAD_DATA;
     }
 
-    return rc_inflate_copy_back(out, length, rc_inflate_distance(bits, code), arena);
+    return rc_inflate_copy_back(out, length, rc_inflate_distance(bits, distance_code), arena);
 }
 
 
-// The length a length code stands for: its base, plus the extra bits that follow the code.
-static uint32_t rc_inflate_length_of(rc_inflate_bits *bits, uint32_t code)
+// The length length_code stands for: its base, plus the extra bits that follow the code.
+static uint32_t rc_inflate_length(rc_inflate_bits *bits, uint32_t length_code)
 {
-    return rc_inflate_length_base[code] + rc_inflate_take_held(bits, rc_inflate_length_extra[code]);
+    return rc_inflate_length_base[length_code] + rc_inflate_take_held(bits, rc_inflate_length_extra[length_code]);
 }
 
 
-// The back-reference that the length symbol starts.
-static uint8_t rc_inflate_length(rc_inflate_bits *bits, const rc_inflate_huffman *distances, uint32_t symbol, rc_array_bytes *out,
-                                 rc_arena *arena)
+// Decode the back-reference that the length symbol starts into out.
+static uint8_t rc_inflate_back_reference(rc_inflate_bits *bits, const rc_inflate_huffman *distances, uint32_t symbol, rc_array_bytes *out,
+                                         rc_arena *arena)
 {
-    uint32_t code = symbol - RC_INFLATE_FIRST_LENGTH;
+    uint32_t length_code = symbol - RC_INFLATE_FIRST_LENGTH;
 
     // Symbols 286 and 287 are in the fixed code, but stand for no length
-    if (code >= RC_INFLATE_LENGTH_CODES) {
+    if (length_code >= RC_INFLATE_LENGTH_CODES) {
         return RC_ZIP_ERROR_BAD_DATA;
     }
 
-    return rc_inflate_copy(bits, distances, rc_inflate_length_of(bits, code), out, arena);
+    return rc_inflate_copy(bits, distances, rc_inflate_length(bits, length_code), out, arena);
 }
 
 
@@ -495,7 +571,8 @@ static rc_inflate_step rc_inflate_next_symbol(rc_inflate_bits *bits, const rc_in
     if (symbol < RC_INFLATE_LITERALS) {
         return (rc_inflate_step) {.error = rc_inflate_literal(out, symbol, arena)};
     }
-    return (rc_inflate_step) {.error = rc_inflate_length(bits, &codes->distances, symbol, out, arena)};
+
+    return (rc_inflate_step) {.error = rc_inflate_back_reference(bits, &codes->distances, symbol, out, arena)};
 }
 
 
@@ -517,24 +594,46 @@ static uint8_t rc_inflate_symbols(rc_inflate_bits *bits, const rc_inflate_codes 
     return step.error;
 }
 
+
 // ---- fixed codes ----
 
-// The fixed codes (RFC 1951 3.2.6): literals 0 to 143 have 8 bits, 144 to 255 have 9, the end of
-// the block and lengths 257 to 279 have 7, and the rest 8. Every distance has 5, the two unused
-// ones included, so that the code is complete and a stream using one is caught at 5 bits, as a
-// bad distance, rather than read on for a longer code that is not there.
-static void rc_inflate_fixed_codes(rc_inflate_codes *codes)
+// The length of symbol's fixed code (RFC 1951 3.2.6): literals 0 to 143 have 8 bits, 144 to 255
+// have 9, the end of the block and lengths 257 to 279 have 7, and the rest 8.
+static uint8_t rc_inflate_fixed_literal_length(uint32_t symbol)
 {
-    uint8_t literal_lengths[RC_INFLATE_FIXED_LITERALS] = {0};
-    uint8_t distance_lengths[RC_INFLATE_FIXED_DISTANCES] = {0};
-
-    for (uint32_t symbol = 0; symbol < RC_INFLATE_FIXED_LITERALS; symbol++) {
-        literal_lengths[symbol] = symbol < 144 ? 8 : symbol < 256 ? 9 : symbol < 280 ? 7 : 8;
+    if (symbol < RC_INFLATE_FIXED_FIRST_9_BITS) {
+        return 8;
     }
 
-    rc_memset(distance_lengths, 5, sizeof distance_lengths);
-    rc_inflate_huffman_make(&codes->literals, rc_view_bytes_from_ptr(literal_lengths, RC_INFLATE_FIXED_LITERALS));
-    rc_inflate_huffman_make(&codes->distances, rc_view_bytes_from_ptr(distance_lengths, RC_INFLATE_FIXED_DISTANCES));
+    if (symbol < RC_INFLATE_LITERALS) {
+        return 9;
+    }
+
+    if (symbol < RC_INFLATE_FIXED_FIRST_8_BITS) {
+        return 7;
+    }
+
+    return 8;
+}
+
+
+// The fixed codes. Every distance has 5 bits, the two unused ones included, so that the code is
+// complete and a stream using one is caught at 5 bits, as a bad distance, rather than read on for
+// a longer code that is not there.
+static void rc_inflate_fixed_codes(rc_inflate_codes *codes)
+{
+    uint8_t literal_bytes[RC_INFLATE_FIXED_LITERALS] = {0};
+    uint8_t distance_bytes[RC_INFLATE_FIXED_DISTANCES] = {0};
+    rc_span_bytes literal_lengths = rc_span_bytes_from_ptr(literal_bytes, RC_INFLATE_FIXED_LITERALS);
+    rc_span_bytes distance_lengths = rc_span_bytes_from_ptr(distance_bytes, RC_INFLATE_FIXED_DISTANCES);
+
+    for (uint32_t symbol = 0; symbol < literal_lengths.num; symbol++) {
+        rc_span_bytes_set(literal_lengths, symbol, rc_inflate_fixed_literal_length(symbol));
+    }
+
+    rc_memset(distance_bytes, RC_INFLATE_FIXED_DISTANCE_BITS, sizeof distance_bytes);
+    rc_inflate_huffman_make(&codes->literals, literal_lengths.view);
+    rc_inflate_huffman_make(&codes->distances, distance_lengths.view);
 }
 
 
@@ -545,12 +644,14 @@ static uint8_t rc_inflate_fixed_block(rc_inflate_bits *bits, rc_inflate_tables *
     return rc_inflate_symbols(bits, &tables->codes, out, arena);
 }
 
+
 // ---- dynamic codes ----
 
-// The next run of code lengths, read with the code-length code: a length on its own (0 to 15), or
-// 16, which repeats the length before 3 to 6 times, or 17 and 18, which give 3 to 10 or 11 to 138
-// zeros. index is how many lengths are already in lengths.
-static rc_inflate_run rc_inflate_next_run(rc_inflate_bits *bits, const rc_inflate_huffman *code, rc_span_bytes lengths, uint32_t index)
+// The next run of code lengths after done, the lengths so far, read with the code-length code: a
+// length on its own, or a repeat of the last length or of zeros. A repeat's extra bits are not
+// checked for overrunning until the next symbol, or the end of the lengths: past the input they
+// are zeros, the shortest run, so if that spills past the lengths, every run would.
+static rc_inflate_run rc_inflate_next_run(rc_inflate_bits *bits, const rc_inflate_huffman *code, rc_view_bytes done)
 {
     uint32_t symbol = rc_inflate_decode(bits, code);
 
@@ -562,22 +663,23 @@ static rc_inflate_run rc_inflate_next_run(rc_inflate_bits *bits, const rc_inflat
         return (rc_inflate_run) {.error = RC_ZIP_ERROR_BAD_DATA};
     }
 
-    if (symbol < 16) {
+    if (symbol < RC_INFLATE_REPEAT_PREVIOUS) {
         return (rc_inflate_run) {.repeat = 1, .value = (uint8_t)symbol};
     }
 
-    // 16 needs a length before it to repeat
-    if (symbol == 16 && index == 0) {
+    // Repeating the last length needs one before it
+    if (symbol == RC_INFLATE_REPEAT_PREVIOUS && done.num == 0) {
         return (rc_inflate_run) {.error = RC_ZIP_ERROR_BAD_DATA};
     }
 
-    if (symbol == 16) {
-        return (rc_inflate_run) {.repeat = 3 + rc_inflate_take(bits, 2), .value = rc_span_bytes_get(lengths, index - 1)};
+    if (symbol == RC_INFLATE_REPEAT_PREVIOUS) {
+        return (rc_inflate_run) {.repeat = 3 + rc_inflate_take(bits, 2), .value = rc_view_bytes_get(done, done.num - 1)};
     }
 
-    if (symbol == 17) {
+    if (symbol == RC_INFLATE_REPEAT_ZERO) {
         return (rc_inflate_run) {.repeat = 3 + rc_inflate_take(bits, 3)};
     }
+
     return (rc_inflate_run) {.repeat = 11 + rc_inflate_take(bits, 7)};
 }
 
@@ -589,7 +691,7 @@ static uint8_t rc_inflate_read_lengths(rc_inflate_bits *bits, const rc_inflate_h
     uint32_t index = 0;
 
     while (index < lengths.num) {
-        rc_inflate_run run = rc_inflate_next_run(bits, code, lengths, index);
+        rc_inflate_run run = rc_inflate_next_run(bits, code, rc_span_bytes_first(lengths, index).view);
 
         if (run.error != RC_ZIP_ERROR_NONE) {
             return run.error;
@@ -603,15 +705,21 @@ static uint8_t rc_inflate_read_lengths(rc_inflate_bits *bits, const rc_inflate_h
         for (uint32_t i = 0; i < run.repeat; i++) {
             rc_span_bytes_set(lengths, index + i, run.value);
         }
+
         index += run.repeat;
     }
+
     return rc_inflate_overran(bits) ? RC_ZIP_ERROR_TRUNCATED : RC_ZIP_ERROR_NONE;
 }
 
 
-// Make codes from the lengths read: an error if either cannot decode.
-static uint8_t rc_inflate_dynamic_build(rc_inflate_codes *codes, rc_view_bytes literal_lengths, rc_view_bytes distance_lengths)
+// Make codes from the lengths read, num_literals of the literal code's and then the distance
+// code's: an error if either cannot decode.
+static uint8_t rc_inflate_dynamic_build(rc_inflate_codes *codes, rc_view_bytes lengths, uint32_t num_literals)
 {
+    rc_view_bytes literal_lengths = rc_view_bytes_first(lengths, num_literals);
+    rc_view_bytes distance_lengths = rc_view_bytes_drop_first(lengths, num_literals);
+
     rc_inflate_huffman_make(&codes->literals, literal_lengths);
     rc_inflate_huffman_make(&codes->distances, distance_lengths);
     if (!rc_inflate_is_usable(&codes->literals, literal_lengths.num)) {
@@ -621,6 +729,7 @@ static uint8_t rc_inflate_dynamic_build(rc_inflate_codes *codes, rc_view_bytes l
     if (!rc_inflate_is_usable(&codes->distances, distance_lengths.num)) {
         return RC_ZIP_ERROR_BAD_DATA;
     }
+
     return RC_ZIP_ERROR_NONE;
 }
 
@@ -629,21 +738,20 @@ static uint8_t rc_inflate_dynamic_build(rc_inflate_codes *codes, rc_view_bytes l
 // block's codes from them.
 static uint8_t rc_inflate_dynamic_lengths(rc_inflate_bits *bits, rc_inflate_tables *tables, uint32_t num_literals, uint32_t num_distances)
 {
-    uint8_t lengths[RC_INFLATE_MAX_LITERALS + RC_INFLATE_MAX_DISTANCES] = {0};
-    rc_span_bytes all = rc_span_bytes_from_ptr(lengths, num_literals + num_distances);
-    uint8_t error = rc_inflate_read_lengths(bits, &tables->code_lengths, all);
-    rc_view_bytes literal_lengths = rc_span_bytes_first(all, num_literals).view;
-    rc_view_bytes distance_lengths = rc_span_bytes_drop_first(all, num_literals).view;
+    uint8_t bytes[RC_INFLATE_MAX_LITERALS + RC_INFLATE_MAX_DISTANCES] = {0};
+    rc_span_bytes lengths = rc_span_bytes_from_ptr(bytes, num_literals + num_distances);
+    uint8_t error = rc_inflate_read_lengths(bits, &tables->code_lengths, lengths);
 
     if (error != RC_ZIP_ERROR_NONE) {
         return error;
     }
 
     // A block with no end-of-block code could never end
-    if (lengths[RC_INFLATE_END_OF_BLOCK] == 0) {
+    if (rc_span_bytes_get(lengths, RC_INFLATE_END_OF_BLOCK) == 0) {
         return RC_ZIP_ERROR_BAD_DATA;
     }
-    return rc_inflate_dynamic_build(&tables->codes, literal_lengths, distance_lengths);
+
+    return rc_inflate_dynamic_build(&tables->codes, lengths.view, num_literals);
 }
 
 
@@ -651,20 +759,23 @@ static uint8_t rc_inflate_dynamic_lengths(rc_inflate_bits *bits, rc_inflate_tabl
 // which puts the lengths most likely to be zero last so they can be left off.
 static void rc_inflate_code_length_code(rc_inflate_bits *bits, rc_inflate_huffman *code, uint32_t num)
 {
-    static const uint8_t order[RC_INFLATE_CODE_LENGTHS] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
-    uint8_t lengths[RC_INFLATE_CODE_LENGTHS] = {0};
+    static const uint8_t order_bytes[RC_INFLATE_CODE_LENGTHS] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
+    uint8_t bytes[RC_INFLATE_CODE_LENGTHS] = {0};
+    rc_view_bytes order = rc_view_bytes_from_ptr(order_bytes, RC_INFLATE_CODE_LENGTHS);
+    rc_span_bytes lengths = rc_span_bytes_from_ptr(bytes, RC_INFLATE_CODE_LENGTHS);
 
     for (uint32_t i = 0; i < num; i++) {
-        lengths[order[i]] = (uint8_t)rc_inflate_take(bits, 3);
+        rc_span_bytes_set(lengths, rc_view_bytes_get(order, i), (uint8_t)rc_inflate_take(bits, 3));
     }
-    rc_inflate_huffman_make(code, rc_view_bytes_from_ptr(lengths, RC_INFLATE_CODE_LENGTHS));
+
+    rc_inflate_huffman_make(code, lengths.view);
 }
 
 
 // A dynamic block's codes, after the counts in its header: the code-length code, which must be
 // complete, then the code lengths sent with it.
-static uint8_t rc_inflate_dynamic_codes_of(rc_inflate_bits *bits, rc_inflate_tables *tables, uint32_t num_literals, uint32_t num_distances,
-                                           uint32_t num_code_lengths)
+static uint8_t rc_inflate_dynamic_codes_after_counts(rc_inflate_bits *bits, rc_inflate_tables *tables, uint32_t num_literals,
+                                                     uint32_t num_distances, uint32_t num_code_lengths)
 {
     rc_inflate_code_length_code(bits, &tables->code_lengths, num_code_lengths);
     if (rc_inflate_overran(bits)) {
@@ -674,6 +785,7 @@ static uint8_t rc_inflate_dynamic_codes_of(rc_inflate_bits *bits, rc_inflate_tab
     if (rc_inflate_space_left(&tables->code_lengths) != 0) {
         return RC_ZIP_ERROR_BAD_DATA;
     }
+
     return rc_inflate_dynamic_lengths(bits, tables, num_literals, num_distances);
 }
 
@@ -682,9 +794,9 @@ static uint8_t rc_inflate_dynamic_codes_of(rc_inflate_bits *bits, rc_inflate_tab
 // code-length codes it has, then the codes.
 static uint8_t rc_inflate_dynamic_codes(rc_inflate_bits *bits, rc_inflate_tables *tables)
 {
-    uint32_t num_literals = rc_inflate_take(bits, 5) + 257;
-    uint32_t num_distances = rc_inflate_take(bits, 5) + 1;
-    uint32_t num_code_lengths = rc_inflate_take(bits, 4) + 4;
+    uint32_t num_literals = rc_inflate_take(bits, 5) + RC_INFLATE_MIN_LITERALS;
+    uint32_t num_distances = rc_inflate_take(bits, 5) + RC_INFLATE_MIN_DISTANCES;
+    uint32_t num_code_lengths = rc_inflate_take(bits, 4) + RC_INFLATE_MIN_CODE_LENGTHS;
 
     if (rc_inflate_overran(bits)) {
         return RC_ZIP_ERROR_TRUNCATED;
@@ -697,7 +809,8 @@ static uint8_t rc_inflate_dynamic_codes(rc_inflate_bits *bits, rc_inflate_tables
     if (num_distances > RC_INFLATE_MAX_DISTANCES) {
         return RC_ZIP_ERROR_BAD_DATA;
     }
-    return rc_inflate_dynamic_codes_of(bits, tables, num_literals, num_distances, num_code_lengths);
+
+    return rc_inflate_dynamic_codes_after_counts(bits, tables, num_literals, num_distances, num_code_lengths);
 }
 
 
@@ -709,8 +822,10 @@ static uint8_t rc_inflate_dynamic_block(rc_inflate_bits *bits, rc_inflate_tables
     if (error != RC_ZIP_ERROR_NONE) {
         return error;
     }
+
     return rc_inflate_symbols(bits, &tables->codes, out, arena);
 }
+
 
 // ---- stored blocks ----
 
@@ -722,25 +837,11 @@ static uint32_t rc_inflate_next_byte(const rc_inflate_bits *bits)
 }
 
 
-// A stored block: from the next whole byte, a 16-bit length, its complement as a check, then that
-// many bytes as they are. The bits buffered are dropped, and reading starts again after them.
-static uint8_t rc_inflate_stored_block(rc_inflate_bits *bits, rc_array_bytes *out, rc_arena *arena)
+// Append a stored block's len bytes of data, from start in the input, to out. The bits buffered
+// are dropped, and reading starts again after the data.
+static uint8_t rc_inflate_stored_data(rc_inflate_bits *bits, uint32_t start, uint32_t len, rc_array_bytes *out, rc_arena *arena)
 {
-    uint32_t start = rc_inflate_next_byte(bits);
-    bool has_header = bits->input.num - start >= 4;
-    uint32_t len = has_header ? rc_inflate_read_u16(bits->input, start) : 0;
-    uint32_t check = has_header ? rc_inflate_read_u16(bits->input, start + 2) : 0;
-    bool has_data = has_header && bits->input.num - start - 4 >= len;
-
-    if (!has_header) {
-        return RC_ZIP_ERROR_TRUNCATED;
-    }
-
-    if ((len ^ 0xffffu) != check) {
-        return RC_ZIP_ERROR_BAD_DATA;
-    }
-
-    if (!has_data) {
+    if (bits->input.num - start < len) {
         return RC_ZIP_ERROR_TRUNCATED;
     }
 
@@ -748,10 +849,39 @@ static uint8_t rc_inflate_stored_block(rc_inflate_bits *bits, rc_array_bytes *ou
         return RC_ZIP_ERROR_TOO_LARGE;
     }
 
-    rc_array_bytes_append(out, rc_view_bytes_subview(bits->input, start + 4, start + 4 + len), arena);
-    *bits = (rc_inflate_bits) {.input = bits->input, .next = start + 4 + len};
+    rc_array_bytes_append(out, rc_view_bytes_subview(bits->input, start, start + len), arena);
+    *bits = (rc_inflate_bits) {.input = bits->input, .next = start + len};
     return RC_ZIP_ERROR_NONE;
 }
+
+
+// A stored block whose header, a 16-bit length and its complement as a check, is at start in the
+// input, which holds it.
+static uint8_t rc_inflate_stored_header(rc_inflate_bits *bits, uint32_t start, rc_array_bytes *out, rc_arena *arena)
+{
+    uint32_t len = rc_inflate_read_u16(bits->input, start);
+    uint32_t check = rc_inflate_read_u16(bits->input, start + 2);
+
+    if ((len ^ 0xffffu) != check) {
+        return RC_ZIP_ERROR_BAD_DATA;
+    }
+
+    return rc_inflate_stored_data(bits, start + RC_INFLATE_STORED_HEADER, len, out, arena);
+}
+
+
+// A stored block: from the next whole byte, its header, then its data as it is.
+static uint8_t rc_inflate_stored_block(rc_inflate_bits *bits, rc_array_bytes *out, rc_arena *arena)
+{
+    uint32_t start = rc_inflate_next_byte(bits);
+
+    if (bits->input.num - start < RC_INFLATE_STORED_HEADER) {
+        return RC_ZIP_ERROR_TRUNCATED;
+    }
+
+    return rc_inflate_stored_header(bits, start, out, arena);
+}
+
 
 // ---- streams ----
 
@@ -765,11 +895,11 @@ static uint8_t rc_inflate_block(rc_inflate_bits *bits, rc_inflate_tables *tables
     }
 
     switch (type) {
-    case 0:
+    case RC_INFLATE_BLOCK_STORED:
         return rc_inflate_stored_block(bits, out, arena);
-    case 1:
+    case RC_INFLATE_BLOCK_FIXED:
         return rc_inflate_fixed_block(bits, tables, out, arena);
-    case 2:
+    case RC_INFLATE_BLOCK_DYNAMIC:
         return rc_inflate_dynamic_block(bits, tables, out, arena);
     default:
         return RC_ZIP_ERROR_BAD_DATA;
@@ -788,21 +918,15 @@ static uint8_t rc_inflate_stream(rc_view_bytes compressed, rc_inflate_tables *ta
         final = rc_inflate_take(&bits, 1) != 0;
         error = rc_inflate_block(&bits, tables, out, arena);
     }
+
     return error;
 }
 
 
-// The two sums of an Adler-32 (RFC 1950): of the bytes, plus 1, and of the first sum after each
-// byte, both modulo 65521.
-typedef struct rc_inflate_adler {
-    uint32_t a;
-    uint32_t b;
-} rc_inflate_adler;
-
-
-// sums, carried on over a run of at most RC_INFLATE_ADLER_RUN bytes. a gains each byte, and b
-// gains a after each byte, so b gains a once for every byte, and each byte once for every byte
-// from it to the end of the run: two plain sums, which compilers can vectorise.
+// sums, carried on over a run of at most RC_INFLATE_ADLER_RUN bytes. The byte sum gains each
+// byte, and the sum of sums gains the byte sum after each byte, so it gains the byte sum once for
+// every byte, and each byte once for every byte from it to the end of the run: two plain sums,
+// which compilers can vectorise.
 static rc_inflate_adler rc_inflate_adler_run(rc_inflate_adler sums, rc_view_bytes run)
 {
     uint32_t total = 0;
@@ -816,8 +940,8 @@ static rc_inflate_adler rc_inflate_adler_run(rc_inflate_adler sums, rc_view_byte
     }
 
     return (rc_inflate_adler) {
-        .a = (sums.a + total) % RC_INFLATE_ADLER_MODULUS,
-        .b = (uint32_t)((sums.b + (uint64_t)run.num * sums.a + weighted) % RC_INFLATE_ADLER_MODULUS)
+        .byte_sum = (sums.byte_sum + total) % RC_INFLATE_ADLER_MODULUS,
+        .sum_of_sums = (uint32_t)((sums.sum_of_sums + (uint64_t)run.num * sums.byte_sum + weighted) % RC_INFLATE_ADLER_MODULUS)
     };
 }
 
@@ -825,7 +949,7 @@ static rc_inflate_adler rc_inflate_adler_run(rc_inflate_adler sums, rc_view_byte
 // The Adler-32 of data, a run at a time.
 static uint32_t rc_inflate_adler32(rc_view_bytes data)
 {
-    rc_inflate_adler sums = {.a = 1};
+    rc_inflate_adler sums = {.byte_sum = 1};
     rc_view_bytes rest = data;
 
     while (rest.num > 0) {
@@ -834,7 +958,8 @@ static uint32_t rc_inflate_adler32(rc_view_bytes data)
         sums = rc_inflate_adler_run(sums, rc_view_bytes_first(rest, run));
         rest = rc_view_bytes_drop_first(rest, run);
     }
-    return sums.b << 16 | sums.a;
+
+    return sums.sum_of_sums << 16 | sums.byte_sum;
 }
 
 
@@ -854,6 +979,7 @@ static rc_zip_inflate_result rc_inflate_raw(rc_view_bytes compressed, uint32_t m
         rc_arena_restore(arena, mark);
         return (rc_zip_inflate_result) {.error = error};
     }
+
     return (rc_zip_inflate_result) {.data = out};
 }
 
@@ -861,23 +987,38 @@ static rc_zip_inflate_result rc_inflate_raw(rc_view_bytes compressed, uint32_t m
 rc_zip_inflate_result rc_zip_inflate(rc_view_bytes compressed, uint32_t minimum_capacity, rc_arena *arena, rc_arena scratch)
 {
     RC_ASSERT(!rc_arena_is_same(arena, &scratch));
+
     return rc_inflate_raw(compressed, minimum_capacity, arena, scratch);
 }
 
+
 // ---- zlib ----
 
-// True if a zlib stream's first two bytes are a header we take: the method is DEFLATE, the 16 bits
-// are a multiple of 31, as their check, and no preset dictionary is wanted.
-static bool rc_inflate_is_zlib_header(uint32_t method, uint32_t flags)
+// True if a zlib stream's first two bytes, cmf and flg, are a header we take: the method is
+// DEFLATE, with a window of at most 32 KiB, the 16 bits are a multiple of 31, as their check, and
+// no preset dictionary is wanted.
+static bool rc_inflate_is_zlib_header(uint32_t cmf, uint32_t flg)
 {
-    if ((method & 0x0fu) != 8) {
+    if ((cmf & 0x0fu) != RC_INFLATE_ZLIB_DEFLATE) {
         return false;
     }
 
-    if ((method << 8 | flags) % 31 != 0) {
+    if (cmf >> 4 > RC_INFLATE_ZLIB_MAX_WINDOW) {
         return false;
     }
-    return (flags & 0x20u) == 0;
+
+    if ((cmf << 8 | flg) % RC_INFLATE_ZLIB_CHECK != 0) {
+        return false;
+    }
+
+    return (flg & RC_INFLATE_ZLIB_DICTIONARY) == 0;
+}
+
+
+// True if data's Adler-32 is the one at the end of compressed, a zlib stream.
+static bool rc_inflate_checksum_matches(rc_view_bytes data, rc_view_bytes compressed)
+{
+    return rc_inflate_adler32(data) == rc_inflate_read_u32_be(compressed, compressed.num - RC_INFLATE_ZLIB_TRAILER);
 }
 
 
@@ -885,18 +1026,18 @@ static bool rc_inflate_is_zlib_header(uint32_t method, uint32_t flags)
 static rc_zip_inflate_result rc_inflate_zlib_body(rc_view_bytes compressed, uint32_t minimum_capacity, rc_arena *arena, rc_arena scratch)
 {
     rc_arena_mark mark = rc_arena_save(arena);
-    rc_view_bytes body = rc_view_bytes_subview(compressed, 2, compressed.num - 4);
+    rc_view_bytes body = rc_view_bytes_subview(compressed, RC_INFLATE_ZLIB_HEADER, compressed.num - RC_INFLATE_ZLIB_TRAILER);
     rc_zip_inflate_result result = rc_inflate_raw(body, minimum_capacity, arena, scratch);
-    uint32_t expected = rc_inflate_read_u32_be(compressed, compressed.num - 4);
 
     if (result.error != RC_ZIP_ERROR_NONE) {
         return result;
     }
 
-    if (rc_inflate_adler32(result.data.view) != expected) {
+    if (!rc_inflate_checksum_matches(result.data.view, compressed)) {
         rc_arena_restore(arena, mark);
         return (rc_zip_inflate_result) {.error = RC_ZIP_ERROR_CHECKSUM};
     }
+
     return result;
 }
 
@@ -904,12 +1045,13 @@ static rc_zip_inflate_result rc_inflate_zlib_body(rc_view_bytes compressed, uint
 // A zlib stream at least big enough for its header and checksum.
 static rc_zip_inflate_result rc_inflate_zlib(rc_view_bytes compressed, uint32_t minimum_capacity, rc_arena *arena, rc_arena scratch)
 {
-    uint32_t method = rc_view_bytes_get(compressed, 0);
-    uint32_t flags = rc_view_bytes_get(compressed, 1);
+    uint32_t cmf = rc_view_bytes_get(compressed, 0);
+    uint32_t flg = rc_view_bytes_get(compressed, 1);
 
-    if (!rc_inflate_is_zlib_header(method, flags)) {
+    if (!rc_inflate_is_zlib_header(cmf, flg)) {
         return (rc_zip_inflate_result) {.error = RC_ZIP_ERROR_BAD_HEADER};
     }
+
     return rc_inflate_zlib_body(compressed, minimum_capacity, arena, scratch);
 }
 
@@ -918,9 +1060,9 @@ rc_zip_inflate_result rc_zip_inflate_zlib(rc_view_bytes compressed, uint32_t min
 {
     RC_ASSERT(!rc_arena_is_same(arena, &scratch));
 
-    // Two header bytes and a 4-byte checksum, at the least
-    if (compressed.num < 6) {
+    if (compressed.num < RC_INFLATE_ZLIB_HEADER + RC_INFLATE_ZLIB_TRAILER) {
         return (rc_zip_inflate_result) {.error = RC_ZIP_ERROR_BAD_HEADER};
     }
+
     return rc_inflate_zlib(compressed, minimum_capacity, arena, scratch);
 }
