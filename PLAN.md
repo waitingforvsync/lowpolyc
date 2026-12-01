@@ -227,12 +227,17 @@ WebGPU sample.
   gets the distance back exactly as (2 v - 1) spread from the value v it
   samples. A spread of the caller's choosing, for outlines and glows, can come
   later without breaking anything.
-- **Overlapping contours show seams, for now.** Every edge counts for the
-  distance, so one hidden inside another contour of the same glyph draws as a
-  line inside it, and dents the outline where it reaches it: the 4 of
-  Liberation Sans Narrow has a notch where its diagonal meets the top of the
-  stem. Roboto has none; some static fonts have a few where strokes join. They
-  are fixed in step 9.
+- **Sharp corners are rounded off.** A single distance per texel, interpolated
+  bilinearly, rounds corners off when drawn magnified. The 25° tip of
+  the hole in Liberation Sans Narrow's 4 ends 1 to 2 texels short, at every
+  size from 32 to 256 px, and exact float distances lose just as much, so the
+  rasteriser isn't the cause. Step 8 checks whether it shows at normal font
+  sizes, and whether mipmapping or filtering helps. The usual remedy otherwise
+  is a multi-channel distance field.
+- **Overlapping contours are left alone.** An edge hidden inside another
+  contour of the same glyph still counts for the distance, which falls to 0
+  along it. Roboto has none; a scan of the installed fonts found only a few
+  candidates, not yet looked at.
 - **The pen is never snapped.** Advances and offsets are floats, so text sits
   at sub-pixel positions and draws at any scale.
 - **The shader works in texels.** It turns the sampled value into a distance
@@ -294,9 +299,9 @@ adversarial review.
    `texturedCube` with a generated image until PNG loading exists.
 8. **Drawing text**: a pen with an origin and a scale, line breaks from the
    font's ascent, descent and line gap, and the SDF shader. A demo in lowpoly.
-   Rasterising in parallel comes with or after it.
-9. **Overlapping contours**, so that the edges of one hidden inside another
-   leave no seam.
+   Rasterising in parallel comes with or after it. Then a look at sharp
+   corners in the app: whether their rounding shows at normal font sizes, and
+   whether mipmapping or filtering helps.
 
 ## Shaders
 

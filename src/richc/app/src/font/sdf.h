@@ -8,8 +8,8 @@
 // distance back as (2 v - 1) spread from v, the value it samples, from 0 to 1. Inside is by the
 // nonzero winding rule, as TrueType has it, so contours may run either way round.
 //
-// Every edge counts, even one hidden inside another contour where two overlap. The distance falls
-// to 0 along it, so it draws as a seam inside the glyph and dents the outline where it reaches it.
+// Every edge counts, even one hidden inside another contour where two overlap, so the distance
+// falls to 0 along it, inside the glyph.
 //
 // The edges are in the image's own texel coordinates: x to the right and y down from its top-left
 // corner, so that texel (x, y) is sampled at its centre, (x + 0.5, y + 0.5).
