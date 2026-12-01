@@ -388,10 +388,10 @@ static void rc_sdf_curve_crossings(rc_sdf_field field, rc_sdf_curve curve)
 // ---- the field ----
 
 // A field of size with no crossings, and every distance as far as the spread.
-static rc_sdf_field rc_sdf_field_make(rc_vec2i size, float spread, rc_arena *scratch)
+static rc_sdf_field rc_sdf_field_make(rc_vec2i size, float spread, rc_arena *arena)
 {
     uint32_t count = (uint32_t)size.x * (uint32_t)size.y;
-    rc_span_f32 nearest = rc_span_f32_make(count, scratch);
+    rc_span_f32 nearest = rc_span_f32_make(count, arena);
 
     for (uint32_t i = 0; i < count; i++) {
         rc_span_f32_set(nearest, i, spread * spread);
@@ -399,7 +399,7 @@ static rc_sdf_field rc_sdf_field_make(rc_vec2i size, float spread, rc_arena *scr
 
     return (rc_sdf_field) {
         .nearest = nearest,
-        .crossings = rc_span_i32_make_zero(count, scratch),
+        .crossings = rc_span_i32_make_zero(count, arena),
         .size = size
     };
 }
@@ -461,9 +461,9 @@ static void rc_sdf_write(rc_image image, rc_sdf_field field, float spread)
 
 
 // The field of edges over an image of size.
-static rc_sdf_field rc_sdf_field_of_edges(rc_view_ttf_edge edges, rc_vec2i size, float spread, rc_arena *scratch)
+static rc_sdf_field rc_sdf_field_of_edges(rc_view_ttf_edge edges, rc_vec2i size, float spread, rc_arena *arena)
 {
-    rc_sdf_field field = rc_sdf_field_make(size, spread, scratch);
+    rc_sdf_field field = rc_sdf_field_make(size, spread, arena);
 
     for (uint32_t i = 0; i < edges.num; i++) {
         rc_sdf_add_edge(field, rc_view_ttf_edge_get(edges, i), spread);

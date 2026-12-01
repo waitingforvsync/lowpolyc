@@ -192,9 +192,9 @@ static int rc_tool_save(rc_str output, rc_str header, rc_arena *arena)
 
 // Translate source, read from input, into the header output, as the package name, with a program
 // for each of targets. Returns the exit code.
-static int rc_tool_translate(rc_str input, rc_str source, rc_str output, rc_str name, uint32_t targets, rc_arena *arena, rc_arena *scratch)
+static int rc_tool_translate(rc_str input, rc_str source, rc_str output, rc_str name, uint32_t targets, rc_arena *arena, rc_arena scratch)
 {
-    rc_wgsl_translate_result translated = rc_wgsl_translate(source, targets, arena, *scratch);
+    rc_wgsl_translate_result translated = rc_wgsl_translate(source, targets, arena, scratch);
 
     if (rc_wgsl_error_is_set(translated.error)) {
         rc_tool_print_error(input, source, translated.error, arena);
@@ -207,7 +207,7 @@ static int rc_tool_translate(rc_str input, rc_str source, rc_str output, rc_str 
 
 // Translate input into the header output, as the package name, with a program for each of
 // targets. Returns the exit code.
-static int rc_tool_run(rc_str input, rc_str output, rc_str name, uint32_t targets, rc_arena *arena, rc_arena *scratch)
+static int rc_tool_run(rc_str input, rc_str output, rc_str name, uint32_t targets, rc_arena *arena, rc_arena scratch)
 {
     rc_file_load_text_result loaded = rc_file_load_text(input, 0, arena);
 
@@ -228,7 +228,7 @@ static int rc_tool_run_args(char **args, int num, uint32_t targets)
     rc_arena scratch = rc_arena_make_default();
     rc_str input = rc_str_from_cstr(args[0]);
     rc_str name = num == 3 ? rc_str_from_cstr(args[2]) : rc_tool_identifier(input, &arena);
-    int result = rc_tool_run(input, rc_str_from_cstr(args[1]), name, targets, &arena, &scratch);
+    int result = rc_tool_run(input, rc_str_from_cstr(args[1]), name, targets, &arena, scratch);
 
     rc_arena_release(&scratch);
     rc_arena_release(&arena);

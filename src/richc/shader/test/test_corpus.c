@@ -50,7 +50,7 @@ static void save(rc_str shader, rc_shader_entry_point entry, rc_shader_target ta
 
 // The number of entry points in data/corpus/<shader>.wgsl, after translating it and saving its
 // programs; 0 if it doesn't translate.
-static uint32_t translate(const char *shader, rc_arena *arena, rc_arena *scratch)
+static uint32_t translate(const char *shader, rc_arena *arena, rc_arena scratch)
 {
     rc_str name = rc_str_from_cstr(shader);
     rc_mstr path = rc_mstr_from_str(RC_STR("data/corpus/"), 64, arena);
@@ -61,7 +61,7 @@ static uint32_t translate(const char *shader, rc_arena *arena, rc_arena *scratch
     rc_mstr_append(&path, RC_STR(".wgsl"), arena);
     file = rc_file_load_text(path.view, 0, arena);
     RC_CHECK(file.error, ==, RC_FILE_ERROR_NONE);
-    result = rc_wgsl_translate(file.text.view, RC_SHADER_TARGET_BIT(GLSL_ES300) | RC_SHADER_TARGET_BIT(GLSL_460), arena, *scratch);
+    result = rc_wgsl_translate(file.text.view, RC_SHADER_TARGET_BIT(GLSL_ES300) | RC_SHADER_TARGET_BIT(GLSL_460), arena, scratch);
     if (rc_wgsl_error_is_set(result.error)) {
         rc_mstr message = rc_mstr_from_str(RC_STR("    "), 0, arena);
 
@@ -89,29 +89,29 @@ static uint32_t translate(const char *shader, rc_arena *arena, rc_arena *scratch
 
 RC_TEST_STEP(corpus, triangle, fix)
 {
-    RC_CHECK(translate("triangle", &fix->a, &fix->scratch), ==, 2u);
+    RC_CHECK(translate("triangle", &fix->a, fix->scratch), ==, 2u);
 }
 
 
 RC_TEST_STEP(corpus, textured_cube, fix)
 {
-    RC_CHECK(translate("textured_cube", &fix->a, &fix->scratch), ==, 2u);
+    RC_CHECK(translate("textured_cube", &fix->a, fix->scratch), ==, 2u);
 }
 
 
 RC_TEST_STEP(corpus, shadow, fix)
 {
-    RC_CHECK(translate("shadow", &fix->a, &fix->scratch), ==, 2u);
+    RC_CHECK(translate("shadow", &fix->a, fix->scratch), ==, 2u);
 }
 
 
 RC_TEST_STEP(corpus, kitchen_sink, fix)
 {
-    RC_CHECK(translate("kitchen_sink", &fix->a, &fix->scratch), ==, 2u);
+    RC_CHECK(translate("kitchen_sink", &fix->a, fix->scratch), ==, 2u);
 }
 
 
 RC_TEST_STEP(corpus, glsl_clashes, fix)
 {
-    RC_CHECK(translate("glsl_clashes", &fix->a, &fix->scratch), ==, 2u);
+    RC_CHECK(translate("glsl_clashes", &fix->a, fix->scratch), ==, 2u);
 }

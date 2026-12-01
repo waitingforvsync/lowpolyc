@@ -177,21 +177,25 @@ WebGPU sample.
 
 ### Decisions
 
-- **One call builds a font.** `rc_font_make(font_data, &desc, atlas_arena,
-  arena, scratch)` takes the TrueType file's bytes, the size in pixels per em
-  (CSS's font-size) and the codepoints wanted, and returns the font's tables and
-  its atlas image. Reading TrueType and rasterising are private to it.
+- **One call builds a font.** `rc_font_make(font_data, &desc, arena,
+  scratch)` takes the TrueType file's bytes and a desc, and returns the font's
+  tables and its atlas image. Reading TrueType and rasterising are
+  private to it. The desc holds the size in pixels per em (CSS's font-size),
+  16 if 0; the codepoints wanted, ASCII if none; the atlas size, automatic if
+  {0}; and the gap between rectangles of the atlas, 2 texels if 0.
+  `rc_font_quads` gives a glyph's quads as a view.
 - **Everything is chosen up front.** Nothing is added later, so the rectangle
-  packer keeps no free list between calls. A codepoint not built, or not in
-  the font, draws as the font's `.notdef` glyph, which is always built. If a
+  packer keeps no free list between calls. A codepoint not built, not in the
+  font, or whose glyph is malformed, draws as the font's `.notdef` glyph,
+  which is always built. If a
   program ever needs more, it builds a whole new font.
 - **Codepoints are Unicode's**, as `rc_str_utf8_next` decodes them from UTF-8,
   the only encoding richc supports. The desc lists inclusive ranges, in any
   order and overlapping as they like. Named sets are macros of range
   initialisers, so they combine at compile time: `RC_CODEPOINTS_ASCII`,
   `_LATIN_1`, `_LATIN_9` and `_WINDOWS_1252` to begin with, each the Unicode
-  codepoints of the characters that encoding has. Latin-9's euro sign is
-  U+20AC, not its own byte 0xA4.
+  codepoints of the printable characters that encoding has. Latin-9's euro
+  sign is U+20AC, not its own byte 0xA4.
 - **Each entry ends where the next begins.** The font holds three views,
   each allocated once at its exact size, whose entries hold indices rather
   than views of their own. Each entry finds its end from the next one's
@@ -209,9 +213,12 @@ WebGPU sample.
 - **A composite glyph is drawn as one quad per simple glyph it flattens to.**
   Each reuses that glyph's rectangle of the atlas, so e with an acute accent is
   a quad over e's texels and one over the accent's. A component that is scaled,
-  rotated or mirrored gets a rectangle of its own, still as its own quad. Where
-  two components' outlines meet edge to edge, blending them can show a faint
-  seam; step 5 checks for it.
+  rotated or mirrored gets a rectangle of its own, still as its own quad.
+  Blending the quads leaves no seam where components overlap or touch: of
+  Roboto's 970 composites drawn as several quads, 108 have parts that do, and
+  drawn at 16 and 32 px as the shader will, no pixel well inside any of them
+  falls short of full coverage. Components meeting exactly edge to edge would
+  show one, at about 75% coverage, but Roboto has none.
 - **Everything is in texels**: a texel of the atlas is a pixel at the size the
   font was built for. The font keeps that size, the spread, and the atlas's
   size, which outlives the image, for working out texture coordinates.
@@ -245,18 +252,22 @@ WebGPU sample.
   coordinates (`fwidth`), which hold under any scale, rotation or perspective.
   The derivative of the sampled value would be zero where the field has
   saturated, and kinked where it ridges.
-- **Memory.** Arenas follow lifetimes. The tables go in `arena`, which lives
-  as long as the font. The atlas image goes in `atlas_arena`, which can also
-  hold the TrueType bytes and is released once the texture is uploaded.
-  Outlines, packing and everything else temporary live in `scratch`. Images,
-  like spans, have no release of their own.
+- **Memory.** Arenas follow lifetimes, and never alias scratch. The tables go
+  in `arena`, then the atlas, last of all, and the result holds the arena's
+  position before the atlas, so restoring `arena` to it once the texture is
+  uploaded drops the atlas and keeps the font. Everything else lives in
+  `scratch`: where the TrueType reader and the packer hand back results by
+  pointer, they get `&scratch`, with `arena` lent by value as their own
+  scratch, the two taking turns. Images, like spans, have no release of their
+  own.
 - **The atlas size is automatic unless given.** It is the first size that
   fits, from a sequence of powers of two that are square or twice as wide as
   they are tall (256x256, 512x256, 512x512, 1024x512 and so on), up to
-  8192x8192, WebGPU's default limit.
+  8192x8192, WebGPU's default limit. The first tried is the first big enough
+  for the rectangles' total area, and wide and tall enough for each.
 - **Rectangle packing is MaxRects with best short side fit**, all at once:
-  the sizes are sorted longest side first internally, with a gap between
-  rectangles and none at the edges.
+  the sizes are sorted longest side first internally, with the desc's gap
+  between rectangles and none at the edges.
 - **Glyphs are rasterised on one thread for now.** Each writes only its own
   rectangle of the image, so `rc_task_parallel_for` can take over later.
 - **TrueType scope:** `glyf` outlines, both forms of `loca`, `cmap` formats 4
@@ -291,7 +302,8 @@ adversarial review.
    the tests assemble for composites, and on truncated and corrupted fonts
    (done).
 4. **Signed distance fields** for one outline, tested on known shapes (done).
-5. **The font**: runs, glyphs, quads, composites, packing and rasterising.
+5. **The font**: runs, glyphs, quads, composites, packing and rasterising
+   (done).
 6. **Buffers, shader modules, pipelines, bind groups and draws** in gfx, with
    instanced vertex buffers, proven by translating WebGPU's `helloTriangle`
    and `rotatingCube` samples.

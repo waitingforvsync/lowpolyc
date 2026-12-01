@@ -514,14 +514,15 @@ static void rc_scheduler_finish(uint32_t index)
 }
 
 
-// Run the task in slot index with scratch, which goes back to where it was after, and finish it.
-static void rc_scheduler_run_with(uint32_t index, rc_arena *scratch)
+// Run the task in slot index with arena for its scratch, which goes back to where it was after,
+// and finish it.
+static void rc_scheduler_run_with(uint32_t index, rc_arena *arena)
 {
     rc_task_slot *slot = rc_task_slot_at(index);
-    rc_arena_mark mark = rc_arena_save(scratch);
+    rc_arena_mark mark = rc_arena_save(arena);
 
     slot->fn(slot->ctx);
-    rc_arena_restore(scratch, mark);
+    rc_arena_restore(arena, mark);
     rc_scheduler_finish(index);
 }
 
@@ -1065,28 +1066,28 @@ static uint32_t rc_scheduler_piece_count(uint32_t count, uint32_t grain)
 }
 
 
-// Start a task for piece index of the range split evenly into pieces, keeping it in scratch.
+// Start a task for piece index of the range split evenly into pieces, keeping it in arena.
 // Neighbours differ in size by at most one element.
-static rc_future rc_scheduler_start_piece(const rc_task_range *range, uint32_t index, uint32_t pieces, rc_arena *scratch)
+static rc_future rc_scheduler_start_piece(const rc_task_range *range, uint32_t index, uint32_t pieces, rc_arena *arena)
 {
-    rc_task_piece *piece = rc_arena_alloc(scratch, sizeof(*piece));
+    rc_task_piece *piece = rc_arena_alloc(arena, sizeof(*piece));
 
     *piece = (rc_task_piece) {
         .range = range,
         .begin = (uint32_t)((uint64_t)index * range->count / pieces),
         .end = (uint32_t)((uint64_t)(index + 1) * range->count / pieces)
     };
-    return rc_task_run(rc_scheduler_run_piece, piece, scratch);
+    return rc_task_run(rc_scheduler_run_piece, piece, arena);
 }
 
 
-// Start a task for each piece of range, keeping their futures in scratch.
-static rc_span_future rc_scheduler_start_pieces(const rc_task_range *range, rc_arena *scratch)
+// Start a task for each piece of range, keeping their futures in arena.
+static rc_span_future rc_scheduler_start_pieces(const rc_task_range *range, rc_arena *arena)
 {
-    rc_span_future pieces = rc_span_future_make(rc_scheduler_piece_count(range->count, range->grain), scratch);
+    rc_span_future pieces = rc_span_future_make(rc_scheduler_piece_count(range->count, range->grain), arena);
 
     for (uint32_t i = 0; i < pieces.num; i++) {
-        rc_span_future_set(pieces, i, rc_scheduler_start_piece(range, i, pieces.num, scratch));
+        rc_span_future_set(pieces, i, rc_scheduler_start_piece(range, i, pieces.num, arena));
     }
 
     return pieces;

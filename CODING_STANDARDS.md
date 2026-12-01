@@ -413,6 +413,18 @@ core. Nothing outside the platform backends knows which target it is running on.
 - **Never pass the same arena as both `arena` and by-value `scratch`** to one
   call: the two cursors overwrite each other. A function taking both asserts
   `!rc_arena_is_same(arena, &scratch)`. In tests, make a second arena.
+- **Scratch is always passed by value, and only scratch is called
+  `scratch`.** A function's scratch is its own: what it allocates there goes
+  when it returns. A helper whose allocations must outlive it, in its caller's
+  scratch, is handed `&scratch` and calls it `arena`, as what it puts there is
+  its result, living as long as the caller's scratch does.
+- **Arena and scratch take turns** when a function needs a short-lived result
+  from a callee that takes both. It passes `&scratch` for the result and
+  `*arena` by value as the callee's scratch:
+  `rc_ttf_outline(ttf, glyph, transform, &scratch, *arena)`. The result lands
+  in the function's own scratch and goes when it returns, with no mark to
+  restore; the callee's temporaries go past everything in `arena`, which is
+  left as it was. The two never alias, as `arena` and `scratch` never do.
 - **Arena allocations never return NULL.** Never check them.
 - **Choose the container by capability:**
   - fixed count, mutable elements: **span**;

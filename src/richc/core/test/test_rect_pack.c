@@ -446,6 +446,20 @@ RC_TEST_STEP(rect_pack, failing_leaves_the_arena_as_it_was, fix)
 }
 
 
+// Failing late, after placing thousands, with positions too many for the arena's chunk, so that
+// they take a chunk of their own, still leaves the arena as it was.
+RC_TEST_STEP(rect_pack, failing_late_leaves_the_arena_as_it_was, fix)
+{
+    enum { COUNT = 20000, SIDE = 100 };
+    rc_span_vec2i sizes = squares(COUNT, 1, &fix->scratch);
+    rc_arena_mark before = rc_arena_save(&fix->arena);
+
+    RC_CHECK_FALSE(rc_rect_pack(sizes.view, rc_vec2i_make(SIDE, SIDE), 0, &fix->arena, fix->scratch).packed);
+    RC_CHECK(rc_arena_save(&fix->arena).chunk, ==, before.chunk);
+    RC_CHECK(rc_arena_save(&fix->arena).top, ==, before.top);
+}
+
+
 // ---- limits ----
 
 // The grown box reaches INT32_MAX - 1 here, and nothing overflows.

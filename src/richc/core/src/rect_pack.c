@@ -50,9 +50,9 @@ static bool rc_rect_pack_goes_before(const rc_view_vec2i *sizes, uint32_t a, uin
 
 
 // The indices of sizes, in the order they go in.
-static rc_span_u32 rc_rect_pack_order(rc_view_vec2i sizes, rc_arena *scratch)
+static rc_span_u32 rc_rect_pack_order(rc_view_vec2i sizes, rc_arena *arena)
 {
-    rc_span_u32 order = rc_span_u32_make(sizes.num, scratch);
+    rc_span_u32 order = rc_span_u32_make(sizes.num, arena);
 
     for (uint32_t i = 0; i < order.num; i++) {
         rc_span_u32_set(order, i, i);
@@ -102,26 +102,26 @@ static bool rc_rect_pack_is_held(rc_view_box2i free_list, rc_box2i box)
 
 
 // Add part to the free list, unless a free rectangle holds it.
-static void rc_rect_pack_push_unless_held(rc_array_box2i *free_list, rc_box2i part, rc_arena *scratch)
+static void rc_rect_pack_push_unless_held(rc_array_box2i *free_list, rc_box2i part, rc_arena *arena)
 {
     if (rc_rect_pack_is_held(free_list->view, part)) {
         return;
     }
 
-    rc_array_box2i_push(free_list, part, scratch);
+    rc_array_box2i_push(free_list, part, arena);
 }
 
 
 // Add the free rectangle from min to max, unless it is empty or a free rectangle holds it. A part
 // whose cut reaches past its parent's edge has min past max, so it is tested before the box is
 // made, which would put the corners back in order.
-static void rc_rect_pack_push_part(rc_array_box2i *free_list, rc_vec2i min, rc_vec2i max, rc_arena *scratch)
+static void rc_rect_pack_push_part(rc_array_box2i *free_list, rc_vec2i min, rc_vec2i max, rc_arena *arena)
 {
     if (min.x >= max.x || min.y >= max.y) {
         return;
     }
 
-    rc_rect_pack_push_unless_held(free_list, rc_box2i_make(min, max), scratch);
+    rc_rect_pack_push_unless_held(free_list, rc_box2i_make(min, max), arena);
 }
 
 
@@ -141,7 +141,7 @@ static rc_box2i rc_rect_pack_remove(rc_array_box2i *free_list, uint32_t index)
 
 // Replace the free rectangle at index with its parts left of, right of, above and below cut. It
 // leaves the list first, or it would hold every one of its parts.
-static void rc_rect_pack_cut(rc_array_box2i *free_list, uint32_t index, rc_box2i cut, rc_arena *scratch)
+static void rc_rect_pack_cut(rc_array_box2i *free_list, uint32_t index, rc_box2i cut, rc_arena *arena)
 {
     rc_box2i box = rc_rect_pack_remove(free_list, index);
     rc_vec2i min = rc_box2i_min(box);
@@ -149,23 +149,23 @@ static void rc_rect_pack_cut(rc_array_box2i *free_list, uint32_t index, rc_box2i
     rc_vec2i cut_min = rc_box2i_min(cut);
     rc_vec2i cut_max = rc_box2i_max(cut);
 
-    rc_rect_pack_push_part(free_list, min, rc_vec2i_make(cut_min.x, max.y), scratch);
-    rc_rect_pack_push_part(free_list, rc_vec2i_make(cut_max.x, min.y), max, scratch);
-    rc_rect_pack_push_part(free_list, min, rc_vec2i_make(max.x, cut_min.y), scratch);
-    rc_rect_pack_push_part(free_list, rc_vec2i_make(min.x, cut_max.y), max, scratch);
+    rc_rect_pack_push_part(free_list, min, rc_vec2i_make(cut_min.x, max.y), arena);
+    rc_rect_pack_push_part(free_list, rc_vec2i_make(cut_max.x, min.y), max, arena);
+    rc_rect_pack_push_part(free_list, min, rc_vec2i_make(max.x, cut_min.y), arena);
+    rc_rect_pack_push_part(free_list, rc_vec2i_make(min.x, cut_max.y), max, arena);
 }
 
 
 // Cut placed, grown by the spacing, out of every free rectangle it overlaps. The parts never
 // overlap it, so the scan passes over them as it reaches them.
-static void rc_rect_pack_take(rc_array_box2i *free_list, rc_box2i placed, int32_t spacing, rc_arena *scratch)
+static void rc_rect_pack_take(rc_array_box2i *free_list, rc_box2i placed, int32_t spacing, rc_arena *arena)
 {
     rc_box2i cut = rc_box2i_make_with_margin(rc_box2i_min(placed), rc_box2i_max(placed), spacing);
     uint32_t i = 0;
 
     while (i < free_list->num) {
         if (rc_box2i_intersects(rc_array_box2i_get(free_list, i), cut)) {
-            rc_rect_pack_cut(free_list, i, cut, scratch);
+            rc_rect_pack_cut(free_list, i, cut, arena);
             continue;
         }
 
@@ -177,11 +177,11 @@ static void rc_rect_pack_take(rc_array_box2i *free_list, rc_box2i placed, int32_
 // ---- packing ----
 
 // Take size out of the free rectangle at index, at its corner, returning the corner.
-static rc_vec2i rc_rect_pack_take_at(rc_array_box2i *free_list, uint32_t index, rc_vec2i size, int32_t spacing, rc_arena *scratch)
+static rc_vec2i rc_rect_pack_take_at(rc_array_box2i *free_list, uint32_t index, rc_vec2i size, int32_t spacing, rc_arena *arena)
 {
     rc_vec2i corner = rc_box2i_min(rc_array_box2i_get(free_list, index));
 
-    rc_rect_pack_take(free_list, rc_box2i_make_pos_size(corner, size), spacing, scratch);
+    rc_rect_pack_take(free_list, rc_box2i_make_pos_size(corner, size), spacing, arena);
     return corner;
 }
 
@@ -189,7 +189,7 @@ static rc_vec2i rc_rect_pack_take_at(rc_array_box2i *free_list, uint32_t index, 
 // Place the rectangle at index in the free rectangle it fits best, recording where it went.
 // False if it fits none.
 static bool rc_rect_pack_place(rc_array_box2i *free_list, rc_span_vec2i positions, uint32_t index, rc_vec2i size, int32_t spacing,
-                               rc_arena *scratch)
+                               rc_arena *arena)
 {
     uint32_t best = rc_rect_pack_best_fit(free_list->view, size);
 
@@ -197,7 +197,7 @@ static bool rc_rect_pack_place(rc_array_box2i *free_list, rc_span_vec2i position
         return false;
     }
 
-    rc_span_vec2i_set(positions, index, rc_rect_pack_take_at(free_list, best, size, spacing, scratch));
+    rc_span_vec2i_set(positions, index, rc_rect_pack_take_at(free_list, best, size, spacing, arena));
     return true;
 }
 
@@ -237,14 +237,14 @@ static bool rc_rect_pack_takes_no_room(rc_vec2i size)
 
 
 // Pack sizes into container, once the arguments are checked.
-static rc_rect_pack_result rc_rect_pack_into(rc_view_vec2i sizes, rc_vec2i container, int32_t spacing, rc_arena *arena, rc_arena *scratch)
+static rc_rect_pack_result rc_rect_pack_into(rc_view_vec2i sizes, rc_vec2i container, int32_t spacing, rc_arena *arena, rc_arena scratch)
 {
     rc_arena_mark mark = rc_arena_save(arena);
     rc_span_vec2i positions = rc_span_vec2i_make(sizes.num, arena);
-    rc_span_u32 order = rc_rect_pack_order(sizes, scratch);
-    rc_array_box2i free_list = rc_array_box2i_make(RC_RECT_PACK_FREE_CAPACITY, scratch);
+    rc_span_u32 order = rc_rect_pack_order(sizes, &scratch);
+    rc_array_box2i free_list = rc_array_box2i_make(RC_RECT_PACK_FREE_CAPACITY, &scratch);
 
-    rc_rect_pack_push_part(&free_list, rc_vec2i_make_zero(), container, scratch);
+    rc_rect_pack_push_part(&free_list, rc_vec2i_make_zero(), container, &scratch);
     for (uint32_t i = 0; i < order.num; i++) {
         uint32_t index = rc_span_u32_get(order, i);
         rc_vec2i size = rc_view_vec2i_get(sizes, index);
@@ -254,7 +254,7 @@ static rc_rect_pack_result rc_rect_pack_into(rc_view_vec2i sizes, rc_vec2i conta
             continue;
         }
 
-        if (!rc_rect_pack_place(&free_list, positions, index, size, spacing, scratch)) {
+        if (!rc_rect_pack_place(&free_list, positions, index, size, spacing, &scratch)) {
             rc_arena_restore(arena, mark);
             return (rc_rect_pack_result) {0};
         }
@@ -271,5 +271,5 @@ rc_rect_pack_result rc_rect_pack(rc_view_vec2i sizes, rc_vec2i container, int32_
     RC_ASSERT(rc_rect_pack_is_in_range(spacing));
     RC_ASSERT(rc_rect_pack_are_sizes_in_range(sizes));
 
-    return rc_rect_pack_into(sizes, container, spacing, arena, &scratch);
+    return rc_rect_pack_into(sizes, container, spacing, arena, scratch);
 }

@@ -3,6 +3,7 @@
 # Tests for what needs no window or GPU: the platform code is checked by running it.
 add_executable(richc_app_test
     main.c
+    test_font.c
     test_image.c
     test_keys.c
     test_sdf.c
