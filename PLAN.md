@@ -15,19 +15,22 @@ low-level piece arrives when something above it needs it.
 ### Decisions
 
 - **The host owns the event loop.** `rc_app_run(&desc)` takes an `rc_app_desc`
-  holding the window settings, the callbacks (init, event, frame, deinit) and a
-  user pointer passed back to each of them.
+  holding the window settings, the callbacks (init, event, update, render,
+  deinit) and a user pointer passed back to each of them.
   - Natively, `rc_app_run` runs the loop and returns once the window closes.
   - On wasm, it sets things up and returns at once. The page's script then
-    calls exported functions for each frame and each event.
+    calls exported functions for each render, update and event.
   - So app state lives in static storage or an arena, never on the stack of
     the function that calls `rc_app_run`.
-  - `rc_app_desc` is where later options go, such as running rendering on its
-    own thread natively.
-- **The graphics API follows WebGPU's object model**: device, queue, surface,
-  command encoders, render passes, pipelines, bind groups and descriptor
-  structs. Names follow richc's conventions:
-  - `rc_gfx_<object>_make(device, &desc)` to create;
+  - How the callbacks are paced is under
+    [The frame loop](#the-frame-loop-and-gfx-text-steps-6-and-7).
+- **The graphics API follows WebGPU's object model**: queue, surface, buffers,
+  textures, shader modules, pipelines, bind groups, command encoders, render
+  passes and descriptor structs. The device is global, as the app and the
+  scheduler are: `rc_gfx_init()` makes it and `rc_gfx_deinit()` releases it and
+  everything still alive, so no call takes a device. Names follow richc's
+  conventions:
+  - `rc_gfx_<object>_make(&desc)` to create;
   - `rc_gfx_<object>_<verb>` for operations, such as
     `rc_gfx_command_encoder_begin_render_pass`;
   - `rc_gfx_<object>_release` to destroy.
@@ -89,7 +92,8 @@ richc (`~/dev/richc/src/core`).
 
 | Feature | First needed for | In the old richc |
 |---------|------------------|------------------|
-| Monotonic time | frame timing, once something animates; a frame cap where presenting does not wait | `time.h` |
+| Monotonic time (done) | frame timing, once something animates; a frame cap where presenting does not wait | `time.h` |
+| `rc_inf()`, and projections for WebGPU's depth | `rotatingCube`: see [step 6](#the-frame-loop-and-gfx-text-steps-6-and-7) | reversed depth only |
 
 ## Milestone 1: clear the screen
 
@@ -165,7 +169,9 @@ What lowpoly needs next sets the order. Likely:
   shaders come from richc_shader: see below.
 - Textures, then text: see below.
 - A WebGPU backend in the browser, and a Vulkan backend natively.
-- Rendering on its own thread natively, chosen through `rc_app_desc`.
+- Rendering on its own thread, chosen through `rc_app_desc`: natively a
+  thread, and in the browser a worker given the canvas with
+  `transferControlToOffscreen` (the wasm threads build only).
 - Wayland, Windows and macOS.
 
 ## Text
@@ -306,7 +312,8 @@ adversarial review.
    (done).
 6. **Buffers, shader modules, pipelines, bind groups and draws** in gfx, with
    instanced vertex buffers, proven by translating WebGPU's `helloTriangle`
-   and `rotatingCube` samples.
+   and `rotatingCube` samples. Planned in detail under
+   [The frame loop and gfx](#the-frame-loop-and-gfx-text-steps-6-and-7).
 7. **Textures, samplers, `write_texture` and blending**, proven by
    `texturedCube` with a generated image until PNG loading exists.
 8. **Drawing text**: a pen with an origin and a scale, line breaks from the
@@ -314,6 +321,286 @@ adversarial review.
    Rasterising in parallel comes with or after it. Then a look at sharp
    corners in the app: whether their rounding shows at normal font sizes, and
    whether mipmapping or filtering helps.
+
+## The frame loop and gfx (text steps 6 and 7)
+
+The aim: a program written against gfx reads almost line for line like the
+WebGPU samples (https://webgpu.github.io/webgpu-samples/), with
+`device.createRenderPipeline({...})` becoming
+`rc_gfx_render_pipeline_make(&(rc_gfx_render_pipeline_desc) {...})`. We design
+top down: the samples in C first, then what is behind them.
+
+### The frame loop
+
+The browser's model, everywhere:
+
+```c
+typedef struct rc_app_desc {
+    rc_str title;
+    uint32_t width;
+    uint32_t height;
+    void *user;
+    uint64_t update_interval;   // ns: 0 runs update once before each render
+
+    void (*init)(void *user);
+    void (*event)(void *user, const rc_app_event *event);
+    void (*update)(void *user, uint64_t elapsed);
+    void (*render)(void *user);  // what it draws is presented when it returns
+    void (*deinit)(void *user);
+} rc_app_desc;
+
+// Render once at the next display refresh. Calls before then share the one render.
+void rc_app_request_render(void);
+
+// The window's size in pixels: the canvas's on wasm.
+rc_vec2i rc_app_size(void);
+```
+
+- **There is no present call.** What `render` draws is presented when it
+  returns: by the browser on wasm, and natively by the app through a private
+  gfx hook (the flipped copy, then `eglSwapBuffers`, which waits for the
+  display).
+- **`rc_app_request_render()` is `requestAnimationFrame`**: one-shot, so
+  something that animates requests the next render from `render`, as the
+  samples do. The editor requests one only from `event` or `update`, and
+  otherwise sleeps. The platform requests one itself after init, on expose and
+  on resize; Windows and macOS hold up the loop during a resize and only ask
+  for paint, which was the old richc's reason for its request functions.
+- **`update` runs in one of two ways.** With `update_interval` 0 (lockstep), it
+  runs once just before each render, given the time since the last update.
+  Otherwise it runs at fixed steps: the updates due run before each render,
+  and while no render is pending the loop waits for the next one due or the
+  next event (a timed wait natively, a timer on wasm). The browser slows timers
+  in background tabs.
+- **gfx is used only in `init`, `render` and `deinit`.** A render thread
+  (later) runs those three on it, with `event` and `update` on the main thread;
+  `init` and `deinit` run while nothing else does. The app hands state from
+  update to render itself.
+- **The surface follows the window's size by itself**, as a canvas's texture
+  does, so gfx needs no resize event. `rc_app_size()` stands in for
+  `canvas.width` and `canvas.height`.
+- Open: what `elapsed` is after an idle spell in lockstep (the true time, or
+  capped), and whether fixed steps give render the fraction between updates
+  to interpolate.
+
+### gfx in C
+
+`helloTriangle`, as it would read:
+
+```c
+#include "richc/app/app.h"
+#include "richc/gfx/gfx.h"
+#include "shaders/red.frag.wgsl.h"
+#include "shaders/triangle.vert.wgsl.h"
+
+static rc_gfx_render_pipeline pipeline;
+
+static void init(void *user)
+{
+    rc_gfx_init();
+
+    rc_gfx_texture_format presentation_format = rc_gfx_preferred_surface_format();
+
+    rc_gfx_surface_configure(&(rc_gfx_surface_desc) {.format = presentation_format});
+
+    pipeline = rc_gfx_render_pipeline_make(&(rc_gfx_render_pipeline_desc) {
+        // a layout of {0} is 'auto'
+        .vertex = {
+            .module = rc_gfx_shader_module_make(&(rc_gfx_shader_module_desc) {.package = &triangle_vert_wgsl}),
+        },
+        .fragment = {
+            .module = rc_gfx_shader_module_make(&(rc_gfx_shader_module_desc) {.package = &red_frag_wgsl}),
+            .targets = {{.format = presentation_format}},
+        },
+        .primitive = {.topology = RC_GFX_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST},
+    });
+}
+
+static void render(void *user)
+{
+    rc_gfx_command_encoder command_encoder = rc_gfx_command_encoder_make();
+    rc_gfx_texture_view texture_view = rc_gfx_texture_create_view(rc_gfx_surface_current_texture(), NULL);
+    rc_gfx_render_pass_desc render_pass_descriptor = {
+        .color_attachments = {{
+            .view = texture_view,
+            .clear_value = {0, 0, 0, 0},
+            .load_op = RC_GFX_LOAD_OP_CLEAR,
+            .store_op = RC_GFX_STORE_OP_STORE,
+        }},
+    };
+    rc_gfx_render_pass pass_encoder = rc_gfx_command_encoder_begin_render_pass(command_encoder, &render_pass_descriptor);
+
+    rc_gfx_render_pass_set_pipeline(pass_encoder, pipeline);
+    rc_gfx_render_pass_draw(pass_encoder, 3, 1, 0, 0);
+    rc_gfx_render_pass_end(pass_encoder);
+    rc_gfx_queue_submit(rc_gfx_command_encoder_finish(command_encoder));
+    rc_app_request_render();
+}
+```
+
+`rotatingCube` adds:
+
+```c
+vertices_buffer = rc_gfx_buffer_make(&(rc_gfx_buffer_desc) {
+    .size = sizeof(cube_vertex_array),
+    .usage = RC_GFX_BUFFER_USAGE_VERTEX,
+    .mapped_at_creation = true,
+});
+rc_memcpy(rc_gfx_buffer_mapped_range(vertices_buffer).data, cube_vertex_array, sizeof(cube_vertex_array));
+rc_gfx_buffer_unmap(vertices_buffer);
+
+// in the pipeline desc
+.vertex = {
+    .module = ...,
+    .buffers = {{
+        .array_stride = CUBE_VERTEX_SIZE,
+        .attributes = {
+            {.shader_location = 0, .offset = CUBE_POSITION_OFFSET, .format = RC_GFX_VERTEX_FORMAT_FLOAT32X4},
+            {.shader_location = 1, .offset = CUBE_UV_OFFSET, .format = RC_GFX_VERTEX_FORMAT_FLOAT32X2},
+        },
+    }},
+},
+.primitive = {.topology = RC_GFX_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, .cull_mode = RC_GFX_CULL_MODE_BACK},
+.depth_stencil = {.depth_write_enabled = true, .depth_compare = RC_GFX_COMPARE_FUNCTION_LESS, .format = RC_GFX_TEXTURE_FORMAT_DEPTH24PLUS},
+
+uniform_bind_group = rc_gfx_bind_group_make(&(rc_gfx_bind_group_desc) {
+    .layout = rc_gfx_render_pipeline_bind_group_layout(pipeline, 0),
+    .entries = {{.binding = 0, .resource = {.buffer = uniform_buffer}}},
+});
+
+// each render
+rc_gfx_queue_write_buffer(uniform_buffer, 0, (rc_view_bytes) {(const uint8_t *)&mvp, sizeof(mvp)});
+```
+
+- **Arrays in descriptors are inline and fixed-size**, at WebGPU's limits, and
+  end at their first empty entry, so `.targets = {{...}}` reads like the JS
+  literal and needs no counts.
+- **Zero is WebGPU's default** throughout: no depth stencil, an `'auto'`
+  layout, no culling.
+- **Shader modules come from packages.** `.package = &triangle_vert_wgsl`
+  stands in for `code: triangleVertWGSL`, and including the generated header
+  for the sample's `import`. The entry point name is optional, as in WebGPU.
+  WGSL translated at run time could come later as a `.code` field.
+- **Texture views are values**, not pooled objects: the texture, mips, layers
+  and format. `getCurrentTexture().createView()` runs every frame and needs no
+  release.
+- **Objects may be released once nothing needs them**, as in WebGPU: a shader
+  module once its pipeline exists. One released before a command buffer using
+  it is submitted is caught by the handle check at replay.
+- **WebGPU's validation errors are asserts.**
+- Not yet: `mapAsync` and reading back.
+- Step 6 makes textures only as render attachments (the depth texture);
+  step 7 adds sampling and `write_texture`.
+
+### Depth
+
+WebGPU fixes clip-space depth to 0 to 1 but leaves which end is near to the
+program, through the projection, `depthCompare` and `depthClearValue`. WebGL's
+is -1 to 1, which the GLSL ES 3.00 shaders already remap.
+
+- `rc_mat44f_make_perspective(y_fov, aspect, z_near, z_far)` puts near at 0
+  and far at 1, for `LESS` and a clear of 1, as the samples (and wgpu-matrix's
+  `perspective`) do.
+- `rc_mat44f_make_perspective_reversed(...)` puts near at 1 and far at 0, for
+  `GREATER` and a clear of 0, as wgpu-matrix's `perspectiveReverseZ`. It keeps
+  more precision with a float depth buffer, on backends with native 0 to 1
+  depth; the GL ES remap loses that, though the matrix still works.
+- `z_far` may be `rc_inf()` in both, replacing `rc_mat44f_make_perspective_inf`.
+  The formulas need the limit worked out separately: far / (near - far) is
+  NaN at infinity.
+- `rc_mat44f_make_ortho` and `_ortho_2d` put near at 0. There is one: reversing
+  linear depth gains next to nothing.
+- `rc_inf()` is new in `richc/math/math.h`: a float, which converts exactly to
+  a double infinity. Every float function in core already handles infinity,
+  and its tests, which spell it `rc_bitcast_u32(0x7f800000u)`, switch to it.
+- All of this goes in BREAKING_CHANGES.md: the old richc's projections were
+  all reversed.
+
+### Y down on GL
+
+WebGPU's framebuffer has row 0 at the top; GL's has it at the bottom. All of
+the matching is internal, and user code never sees it:
+
+- The GLSL ES 3.00 vertex shaders end with `gl_Position.y = -gl_Position.y`,
+  and the backend reverses GL's front face to match. Row 0 in memory is then
+  the top, so `gl_FragCoord`, viewports, scissors, `dpdy`, `front_facing` and
+  rendered textures all match WebGPU with no uniforms or per-target logic.
+- The window's framebuffer would then show upside down, so the surface's
+  current texture is a real texture with its own framebuffer, and presenting
+  copies it to the window flipped with `glBlitFramebuffer`.
+- The copy costs a full-screen read and write each frame (about 8 MB each at
+  1920x1080). Measure it natively and in Chrome in step 6c before settling.
+- D3D's conventions are WebGPU's, so its HLSL needs neither the flip nor the
+  depth remap. Vulkan's clip space is y down: a flip in the shader, or a
+  negative viewport height.
+
+### The GL backend
+
+- **Pipelines** link the two entry points' GLSL ES programs into one GL
+  program, matching stage values by their `rc_var_N` names. Each slot gets a
+  uniform buffer binding point (`glUniformBlockBinding`) or a texture unit
+  (`glUniform1i`). An `'auto'` layout comes from the bindings the entry points
+  use, and bind groups made against it know their binding points, so
+  `set_bind_group` is `glBindBufferRange` calls.
+- **Buffers**: `mapped_at_creation` writes to CPU memory that `unmap` uploads.
+  `queue_write_buffer` is `glBufferSubData` at once, which with replay at
+  submit gives WebGPU's ordering.
+- **Vertex input**: a VAO per pipeline. ES 3.0 has no separate attribute
+  formats and bindings, so the attribute pointers are set again at a draw when
+  the vertex buffers changed. Step mode is `glVertexAttribDivisor`. There are
+  no base-vertex or base-instance draws, so `base_vertex` and `first_instance`
+  shift the attribute offsets, and assert if the shader reads `vertex_index`
+  or `instance_index`.
+- **Render passes**: a framebuffer made once per set of attachments and
+  cached. Load ops are `glClearBuffer*`, discarding stores
+  `glInvalidateFramebuffer`. `depth24plus` is `GL_DEPTH_COMPONENT24`.
+- **What ES 3.0 and WebGL2 can't do is an assert**, not emulated: `INDEX`
+  sharing a buffer with another usage (WebGL2 forbids it), blending or write
+  masks that differ between colour targets, and storage buffers (an error at
+  pipeline creation). The uniform buffer offset alignment is reported as 256.
+- **wasm**: `gl.js` gains tables mapping integer names to WebGL buffers,
+  programs, shaders, VAOs, textures, samplers and framebuffers, and passes
+  strings as a pointer and a length. `gl.h` grows to match.
+
+### Examples
+
+`src/richc/app/examples/`, one directory per sample (`hello_triangle`,
+`rotating_cube`, later `textured_cube`), each a native program and a page on
+the GitHub Pages site. The shaders and cube data come from the WebGPU samples,
+so they keep its BSD-3-Clause notice.
+
+### Testing
+
+- **Unit tests needing no GPU**, in `richc_app_test`: what gets recorded,
+  `'auto'` layouts from packages, slot to binding point assignment, and
+  descriptor defaults.
+- **Pixel tests** reading the surface texture back through a private hook:
+  natively on headless EGL (Mesa's software renderer, where installed), and on
+  wasm in headless Chrome. Software renderers differ at edges, so the tests
+  check points well inside and outside each shape rather than hash images.
+- The examples, run by hand natively and in the browser.
+
+### Steps
+
+Each followed by an adversarial review.
+
+- **6a. The headers and the samples.** `app.h` and `gfx.h` for step 6, and both
+  samples written against them, reviewed together before anything is built
+  behind them.
+- **6b. The frame loop, globals and depth.** `update`, `render`,
+  `rc_app_request_render`, fixed steps and `rc_app_size`, natively and on
+  wasm; gfx's device, queue and surface made global; `editor.c` rendering on
+  demand. In core, `rc_inf()` and the projections.
+- **6c. `helloTriangle`.** Shader modules, pipelines with `'auto'` layouts,
+  `set_pipeline` and `draw`, the flip and the copy at present, and the GL and
+  `gl.js` additions. Natively, then wasm. Measure the copy.
+- **6d. `rotatingCube`.** Buffers, `mapped_at_creation`, `queue_write_buffer`,
+  bind groups and `bind_group_layout`, vertex buffers and attributes, culling,
+  front face, depth, and a depth texture.
+- **6e. The tests above.**
+
+Step 7 then brings textures, samplers, `write_texture` and blending, proven
+with `texturedCube`.
 
 ## Shaders
 
@@ -372,8 +659,8 @@ What the GL backend must do to match:
 - Vertex inputs are at their locations. Values between the stages are matched
   by name (`rc_var_N`), since GLSL ES 3.00 has no locations for them.
 - On GL 4.6, set `glClipControl` for 0 to 1 depth; the GLSL ES 3.00 shaders
-  remap depth themselves. Neither flips y: the backend decides how to match
-  WebGPU's y-down framebuffer.
+  remap depth themselves. Neither flips y yet: step 6 makes the GLSL ES 3.00
+  vertex shaders flip it (see [Y down](#y-down-on-gl)).
 - WGSL's flat interpolation takes the first vertex, and GL's the last:
   `glProvokingVertex` on desktop GL, `WEBGL_provoking_vertex` where WebGL2 has
   it.
@@ -393,7 +680,8 @@ Still to do:
 
 ## Open questions
 
-1. **A render thread.** What it means for the callbacks, and for which thread
-   owns gfx objects.
+1. **A render thread.** Step 6 fixes the rule that makes one possible (gfx is
+   used only in init, render and deinit); still open is how update hands its
+   state to render, and whether richc helps with that.
 2. **High-DPI.** Whether window sizes are in pixels or in points, and how the
    frame callback learns the scale.
