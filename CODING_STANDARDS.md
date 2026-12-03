@@ -250,7 +250,8 @@ core. Nothing outside the platform backends knows which target it is running on.
 - The app layer follows the same pattern, but names its targets by windowing
   system, since macOS is POSIX but not X11: `src/platform/x11/app.c` and
   `src/platform/wasm/app.c` both implement `rc_app_run` from `app.h`. The X11
-  backend links libX11 (on Ubuntu, the headers are in `libx11-dev`).
+  backend links libX11, and libXext for its sync extension (on Ubuntu, the
+  headers are in `libx11-dev` and `libxext-dev`).
 - Target `#if`s appear only in the platform backends, `richc/macros.h`, the
   compiler's atomics in `richc/thread/` and the test framework.
 - The native backends call the OS API (Win32, or POSIX on Linux and macOS). No

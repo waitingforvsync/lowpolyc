@@ -505,27 +505,97 @@ static void rc_x11_set_title(rc_x11_window *w, rc_str title)
 }
 
 
+// Make the counter the window manager watches for frames drawn at a new size, and tell it where
+// the counter is. Without the sync extension, the counter is None.
+static void rc_x11_make_sync_counter(rc_x11_window *w)
+{
+    int event_base = 0;
+    int error_base = 0;
+    int major = 0;
+    int minor = 0;
+    XSyncValue zero = {0};
+
+    if (!XSyncQueryExtension(w->display, &event_base, &error_base) || !XSyncInitialize(w->display, &major, &minor)) {
+        w->sync_counter = None;
+        return;
+    }
+
+    w->sync_counter = XSyncCreateCounter(w->display, zero);
+
+    // Xlib takes a property of 32-bit items as longs
+    long counter = (long)w->sync_counter;
+    Atom property = XInternAtom(w->display, "_NET_WM_SYNC_REQUEST_COUNTER", False);
+
+    XChangeProperty(w->display, w->window, property, XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&counter, 1);
+}
+
+
+// Tell the window manager which of its messages we take: to be told when the close button is
+// pressed, rather than have the connection cut, and if we have a counter, to sync with it.
+static void rc_x11_set_protocols(rc_x11_window *w)
+{
+    w->wm_protocols = XInternAtom(w->display, "WM_PROTOCOLS", False);
+    w->wm_delete_window = XInternAtom(w->display, "WM_DELETE_WINDOW", False);
+    w->net_wm_sync_request = XInternAtom(w->display, "_NET_WM_SYNC_REQUEST", False);
+
+    Atom protocols[2] = {w->wm_delete_window, w->net_wm_sync_request};
+
+    XSetWMProtocols(w->display, w->window, protocols, w->sync_counter != None ? 2 : 1);
+}
+
+
+// The size desc asks the window to be made at: the default for a side given as 0, and no smaller
+// than its least size.
+static rc_vec2i rc_x11_initial_size(const rc_app_desc *desc)
+{
+    rc_vec2i size = rc_vec2i_make(desc->size.x ? desc->size.x : RC_X11_DEFAULT_WIDTH, desc->size.y ? desc->size.y : RC_X11_DEFAULT_HEIGHT);
+
+    RC_ASSERT(desc->size.x >= 0 && desc->size.y >= 0 && desc->min_size.x >= 0 && desc->min_size.y >= 0);
+    return rc_vec2i_component_max(size, desc->min_size);
+}
+
+
+// Ask the window manager to keep the window no smaller than min_size, unless that is 0.
+static void rc_x11_set_min_size(rc_x11_window *w, rc_vec2i min_size)
+{
+    if (min_size.x == 0 && min_size.y == 0) {
+        return;
+    }
+
+    XSizeHints hints = {
+        .flags = PMinSize,
+        .min_width = rc_max_i32(min_size.x, 1),
+        .min_height = rc_max_i32(min_size.y, 1)
+    };
+
+    XSetWMNormalHints(w->display, w->window, &hints);
+}
+
+
 // Make the window on the open display, with its title, asking for the events we handle.
 static void rc_x11_create_window(rc_x11_window *w, const rc_app_desc *desc)
 {
     int screen = DefaultScreen(w->display);
-    uint32_t width = desc->width ? desc->width : RC_X11_DEFAULT_WIDTH;
-    uint32_t height = desc->height ? desc->height : RC_X11_DEFAULT_HEIGHT;
+    rc_vec2i size = rc_x11_initial_size(desc);
+    // With no background, the server doesn't fill the window with one whenever it is resized or
+    // uncovered, which would show between then and our next frame; and what it holds stays where
+    // it was on a resize, rather than being thrown away
     XSetWindowAttributes attributes = {
-        .background_pixel = BlackPixel(w->display, screen),
+        .background_pixmap = None,
+        .bit_gravity = NorthWestGravity,
         .event_mask = RC_X11_EVENT_MASK
     };
 
-    w->window = XCreateWindow(w->display, RootWindow(w->display, screen), 0, 0, width, height, 0, CopyFromParent,
-                              InputOutput, CopyFromParent, CWBackPixel | CWEventMask, &attributes);
-    w->size = rc_vec2i_make((int32_t)width, (int32_t)height);
+    w->window = XCreateWindow(w->display, RootWindow(w->display, screen), 0, 0, (unsigned int)size.x, (unsigned int)size.y, 0,
+                              CopyFromParent, InputOutput, CopyFromParent, CWBackPixmap | CWBitGravity | CWEventMask, &attributes);
+    w->size = size;
+    rc_x11_set_min_size(w, desc->min_size);
     if (!rc_str_is_empty(desc->title)) {
         rc_x11_set_title(w, desc->title);
     }
 
-    // Ask to be told when the close button is pressed, rather than have the connection cut
-    w->wm_delete_window = XInternAtom(w->display, "WM_DELETE_WINDOW", False);
-    XSetWMProtocols(w->display, w->window, &w->wm_delete_window, 1);
+    rc_x11_make_sync_counter(w);
+    rc_x11_set_protocols(w);
 }
 
 
@@ -591,6 +661,10 @@ static void rc_x11_close(rc_x11_window *w)
 
     if (w->im) {
         XCloseIM(w->im);
+    }
+
+    if (w->sync_counter != None) {
+        XSyncDestroyCounter(w->display, w->sync_counter);
     }
 
     XDestroyWindow(w->display, w->window);
@@ -798,6 +872,41 @@ static void rc_x11_resize(rc_x11_window *w, rc_vec2i size, rc_app_loop *loop)
 }
 
 
+// The window has been configured: if the window manager is waiting for the frame that follows, a
+// frame is drawn at once, whether or not the size changed, and the counter set after it.
+static void rc_x11_configured(rc_x11_window *w, rc_vec2i size, rc_app_loop *loop)
+{
+    rc_x11_resize(w, size, loop);
+    if (w->sync_requested) {
+        w->sync_requested = false;
+        w->sync_due = true;
+        rc_app_loop_redraw(loop);
+    }
+}
+
+
+// Handle a message from the window manager: the close button, or a request to sync, which comes
+// before the ConfigureNotify of a resize it is making. It freezes the window's updates until the
+// counter reaches the value the message gives, which we set once a frame follows that
+// ConfigureNotify.
+static void rc_x11_handle_message(rc_x11_window *w, const XClientMessageEvent *message)
+{
+    Atom protocol = (Atom)message->data.l[0];
+
+    if (message->message_type != w->wm_protocols) {
+        return;
+    }
+
+    if (protocol == w->wm_delete_window) {
+        w->close_requested = true;
+    }
+    else if (protocol == w->net_wm_sync_request && w->sync_counter != None) {
+        XSyncIntsToValue(&w->sync_value, (unsigned int)message->data.l[2], (int)message->data.l[3]);
+        w->sync_requested = true;
+    }
+}
+
+
 // Handle an event. filtered says the input method kept it for itself.
 static void rc_x11_handle_event(rc_x11_window *w, XEvent *xevent, bool filtered, rc_app_loop *loop)
 {
@@ -828,7 +937,7 @@ static void rc_x11_handle_event(rc_x11_window *w, XEvent *xevent, bool filtered,
             break;
 
         case ConfigureNotify:
-            rc_x11_resize(w, rc_vec2i_make(xevent->xconfigure.width, xevent->xconfigure.height), loop);
+            rc_x11_configured(w, rc_vec2i_make(xevent->xconfigure.width, xevent->xconfigure.height), loop);
             break;
 
         case FocusIn:
@@ -853,10 +962,7 @@ static void rc_x11_handle_event(rc_x11_window *w, XEvent *xevent, bool filtered,
             break;
 
         case ClientMessage:
-            if ((Atom)xevent->xclient.data.l[0] == w->wm_delete_window) {
-                w->close_requested = true;
-            }
-
+            rc_x11_handle_message(w, &xevent->xclient);
             break;
 
         default:
@@ -925,6 +1031,18 @@ static void rc_x11_wait_for_event(Display *display, uint64_t timeout)
 }
 
 
+// A frame is over, drawn or not, and its swap queued: if the window manager is waiting for it, tell
+// it.
+static void rc_x11_frame_done(rc_x11_window *w)
+{
+    if (w->sync_due) {
+        XSyncSetCounter(w->display, w->sync_counter, w->sync_value);
+        XFlush(w->display);
+        w->sync_due = false;
+    }
+}
+
+
 // Run the frame loop until the window is closed or the app quits.
 static void rc_x11_run_frames(rc_x11_window *w, rc_app_loop *loop)
 {
@@ -950,7 +1068,11 @@ static void rc_x11_run_frames(rc_x11_window *w, rc_app_loop *loop)
         // Presenting waits for the display, which paces the loop. A frame that presents nothing
         // (no gfx, or a render that drew nothing) waits about as long, so it doesn't spin.
         rc_app_loop_frame(loop, rc_time_now_ns());
-        if (!rc_gfx_present()) {
+
+        bool presented = rc_gfx_present();
+
+        rc_x11_frame_done(w);
+        if (!presented) {
             rc_x11_wait_for_event(w->display, RC_X11_UNPRESENTED_FRAME_NS);
         }
     }

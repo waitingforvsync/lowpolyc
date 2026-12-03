@@ -61,7 +61,10 @@ elseif(UNIX AND NOT APPLE)
         src/platform/x11/app.c
         src/platform/x11/gl_context.c
         src/platform/x11/x11.h)
-    target_link_libraries(richc_app PRIVATE X11::X11 ${RICHC_EGL_LIBRARY})
+    if(NOT X11_Xext_FOUND)
+        message(FATAL_ERROR "richc_app needs libXext, for the sync extension: on Ubuntu, libxext-dev")
+    endif()
+    target_link_libraries(richc_app PRIVATE X11::X11 X11::Xext ${RICHC_EGL_LIBRARY})
 elseif(WIN32)
     # Not written yet: the stub stops the build with an #error
     target_sources(richc_app PRIVATE src/platform/win32/app.c)

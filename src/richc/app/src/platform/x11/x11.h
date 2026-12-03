@@ -6,6 +6,7 @@
 #define RC_APP_X11_H_
 
 #include <X11/Xlib.h>
+#include <X11/extensions/sync.h>
 
 #include "richc/math/vec2i.h"
 
@@ -17,11 +18,24 @@ enum {
 typedef struct rc_x11_window {
     Display *display;
     Window window;
+    Atom wm_protocols;
     Atom wm_delete_window;
     bool close_requested;
 
     // The window's size in pixels: as made, then as each ConfigureNotify gives it
     rc_vec2i size;
+
+    // The window manager's _NET_WM_SYNC_REQUEST protocol, by which it freezes the window's
+    // updates while it resizes it, until a frame drawn at the new size is ready, rather than show
+    // the window with nothing in it: the protocol's atom, the counter we set after that frame
+    // (None if the server has no sync extension, so we don't take part), and the value to set it
+    // to. A request comes before the ConfigureNotify it is for: sync_requested from one to the
+    // other, and sync_due from that until the next frame, drawn or not.
+    Atom net_wm_sync_request;
+    XSyncCounter sync_counter;
+    XSyncValue sync_value;
+    bool sync_requested;
+    bool sync_due;
 
     // Whether the window is on screen. Presenting an unmapped window may not wait for the display,
     // so the loop draws nothing until it is mapped.

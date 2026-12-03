@@ -67,8 +67,11 @@ typedef struct rc_app_event {
 // The window and the callbacks. Zero fields mean the default, and any callback may be NULL.
 typedef struct rc_app_desc {
     rc_str title;
-    uint32_t width;   // 0: 1280; ignored on wasm, where the page sizes the canvas
-    uint32_t height;  // 0: 720
+    // The window's size in pixels, each side 0 for the default of 1280 by 720, and the least the
+    // user can resize it to, 0 for no limit, which the size is raised to if it is smaller. Both are
+    // ignored on wasm, where the page sizes the canvas.
+    rc_vec2i size;
+    rc_vec2i min_size;
     void *user;       // passed to every callback
 
     // In nanoseconds: 0 runs update once before each render; otherwise update runs at fixed

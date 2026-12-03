@@ -85,8 +85,7 @@ int32_t editor_run(void)
 {
     return rc_app_run(&(rc_app_desc) {
         .title = RC_STR("Lowpoly"),
-        .width = 1280,
-        .height = 720,
+        .size = {.x = 1280, .y = 720},
         .user = &the_editor,
         .init = editor_init,
         .event = editor_event,
