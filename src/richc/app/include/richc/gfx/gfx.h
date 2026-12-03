@@ -156,7 +156,7 @@ typedef struct rc_gfx_texture_desc {
     uint32_t mip_level_count;  // 0: 1
 } rc_gfx_texture_desc;
 
-// A new texture, its contents undefined until drawn to.
+// A new texture, its contents zeros until drawn to.
 rc_gfx_texture rc_gfx_texture_make(const rc_gfx_texture_desc *desc);
 
 // Destroy the texture.

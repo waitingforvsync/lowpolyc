@@ -4,6 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>@RICHC_EXAMPLE_TITLE@</title>
+    <!-- No icon, so the browser does not ask the site for one -->
+    <link rel="icon" href="data:," />
     <style>
       :root {
         color-scheme: light dark;

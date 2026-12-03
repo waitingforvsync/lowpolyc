@@ -518,23 +518,40 @@ the matching is internal, and user code never sees it:
   `set_bind_group` is `glBindBufferRange` calls. Binding points come from the
   layout, not the program (group g's at a fixed base for g, then in binding
   order), so explicit layouts shared between pipelines, which text drawing
-  (step 8) will want for its atlas, fit without changing the scheme.
+  (step 8) will want for its atlas, fit without changing the scheme. The base
+  is 6g for uniform buffers: ES 3.0 and WebGL2 promise 24 binding points, a
+  quarter each for the 4 groups. The promised least is used, not the driver's
+  limit, so a program that runs on one runs on all.
 - **Buffers**: `mapped_at_creation` writes to CPU memory that `unmap` uploads.
+  Other new buffers are filled with zeros, as GL leaves them undefined.
   `queue_write_buffer` is `glBufferSubData` at once, which with replay at
-  submit gives WebGPU's ordering.
+  submit gives WebGPU's ordering. Buffers are only ever written through
+  `GL_COPY_WRITE_BUFFER`. WebGL2 types a buffer by the first target it is
+  bound to other than the copy targets, but a buffer first bound to a copy
+  target becomes one that can never hold indices, so an `INDEX` buffer must
+  be bound to `GL_ELEMENT_ARRAY_BUFFER` first (with vertex array 0 bound).
 - **Vertex input**: a VAO per pipeline. ES 3.0 has no separate attribute
   formats and bindings, so the attribute pointers are set again at a draw when
   the vertex buffers changed. Step mode is `glVertexAttribDivisor`. There are
   no base-vertex or base-instance draws, so `base_vertex` and `first_instance`
-  shift the attribute offsets, and assert if the shader reads `vertex_index`
-  or `instance_index`.
+  will shift the attribute offsets, and assert if the shader reads
+  `vertex_index` or `instance_index` (which needs packages to record it).
 - **Render passes**: a framebuffer made once per set of attachments and
-  cached. Load ops are `glClearBuffer*`, discarding stores
-  `glInvalidateFramebuffer`. `depth24plus` is `GL_DEPTH_COMPONENT24`.
+  cached, until one of its textures goes. Load ops are `glClearBuffer*`,
+  discarding stores `glInvalidateFramebuffer`. `depth24plus` is
+  `GL_DEPTH_COMPONENT24`. Each texture knows whether its contents are
+  defined: WebGPU's start as zeros, and read as zeros again once discarded,
+  so loading one that is undefined clears it to zeros.
 - **What ES 3.0 and WebGL2 can't do is an assert**, not emulated: `INDEX`
-  sharing a buffer with another usage (WebGL2 forbids it), blending or write
+  sharing a buffer with another usage (WebGL2 forbids it), a vertex buffer
+  stride over 255 (WebGL's limit) or of 0, drawing to a mip other than the
+  first (for now), blending or write
   masks that differ between colour targets, and storage buffers (an error at
-  pipeline creation). The uniform buffer offset alignment is reported as 256.
+  pipeline creation). The uniform buffer offset alignment is reported as 256
+  (asserted at start to be a multiple of GL's), and a uniform binding may be
+  at most 16 KiB, the least ES 3.0 promises, where WebGPU's default is 64 KiB.
+  It must be at least what the shader reads rounded up to 16 bytes, as GL
+  pads std140 blocks to 16 and WebGL refuses to draw with less bound.
 - **wasm**: `gl.js` gains a table mapping integer names to WebGL objects,
   and takes GL's own parameters, decoding pointers into the module's memory.
   `gl.h` grows to match.
@@ -594,9 +611,11 @@ Each followed by an adversarial review.
   the examples' build. Natively, then wasm. Measure the copy.
 - **6d. `rotatingCube`.** Pipelines' `'auto'` layouts and their binding points,
   buffers, `mapped_at_creation`, `queue_write_buffer`, bind groups and
-  `bind_group_layout`, vertex buffers and attributes, `first_instance`, depth,
-  and a depth texture. (The layouts moved here from 6c, which binds nothing,
-  so they are tested by the first sample that uses them.)
+  `bind_group_layout`, vertex buffers and attributes, depth, and a depth
+  texture. (The layouts moved here from 6c, which binds nothing, so they are
+  tested by the first sample that uses them. A `first_instance` other than 0
+  stays asserted until something needs it: supporting it needs to know
+  whether a shader reads `instance_index`, which packages don't record.)
 - **6e. The tests above.**
 
 Step 7 then brings textures, samplers, `write_texture` and blending, proven

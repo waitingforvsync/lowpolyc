@@ -18,8 +18,10 @@
 
 // ---- picking by type ----
 
-#define rc_min(a, b) _Generic((a), int32_t: rc_min_i32, int64_t: rc_min_i64, float: rc_min_f32, double: rc_min_f64)(a, b)
-#define rc_max(a, b) _Generic((a), int32_t: rc_max_i32, int64_t: rc_max_i64, float: rc_max_f32, double: rc_max_f64)(a, b)
+#define rc_min(a, b) \
+    _Generic((a), int32_t: rc_min_i32, uint32_t: rc_min_u32, int64_t: rc_min_i64, float: rc_min_f32, double: rc_min_f64)(a, b)
+#define rc_max(a, b) \
+    _Generic((a), int32_t: rc_max_i32, uint32_t: rc_max_u32, int64_t: rc_max_i64, float: rc_max_f32, double: rc_max_f64)(a, b)
 #define rc_sgn(a)    _Generic((a), int32_t: rc_sgn_i32, int64_t: rc_sgn_i64)(a)
 #define rc_gcd(a, b) _Generic((a), int32_t: rc_gcd_i32, int64_t: rc_gcd_i64)(a, b)
 
@@ -186,6 +188,12 @@ static inline int32_t rc_min_i32(int32_t a, int32_t b)
 }
 
 // The smaller of a and b.
+static inline uint32_t rc_min_u32(uint32_t a, uint32_t b)
+{
+    return a < b ? a : b;
+}
+
+// The smaller of a and b.
 static inline int64_t rc_min_i64(int64_t a, int64_t b)
 {
     return a < b ? a : b;
@@ -205,6 +213,12 @@ static inline double rc_min_f64(double a, double b)
 
 // The larger of a and b.
 static inline int32_t rc_max_i32(int32_t a, int32_t b)
+{
+    return a > b ? a : b;
+}
+
+// The larger of a and b.
+static inline uint32_t rc_max_u32(uint32_t a, uint32_t b)
 {
     return a > b ? a : b;
 }

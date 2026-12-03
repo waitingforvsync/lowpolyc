@@ -1,0 +1,342 @@
+// gfx/gl/backend.h
+//
+// Private to the OpenGL ES 3.0 backend: its objects, the commands encoders record, and the state
+// its files share. gfx.c holds the device, the surface, textures, buffers and framebuffers;
+// pipeline.c shader modules, pipelines, their layouts and bind groups; commands.c recording,
+// replay and the queue.
+//
+// There is one device, and a GL context belongs to one thread anyway, so the backend's state is
+// one global. Every object lives in a genpool, and its handle indexes the pool. The pools live in
+// the backend's arena, and go with it at rc_gfx_deinit.
+//
+// WebGPU's framebuffer has row 0 at the top, and GL's at the bottom. The GLSL ES vertex shaders
+// flip y, and pipelines reverse the front face to match, so what is drawn lies in memory as WebGPU
+// would lay it out. The surface's texture is a GL texture of its own, which would show upside down
+// in the window, so presenting copies it there flipped (PLAN.md, "Y down on GL").
+
+#ifndef RC_APP_GFX_GL_BACKEND_H_
+#define RC_APP_GFX_GL_BACKEND_H_
+
+#include "gfx/gl/gl.h"
+#include "richc/gfx/gfx.h"
+
+// How many uniform buffer binding points each bind group has: ES 3.0 and WebGL2 promise 24 at
+// least, a quarter each for the 4 groups. Group g's are 6g onwards, in binding order.
+#define RC_GL_UNIFORM_BUFFERS_PER_GROUP 6
+
+// The largest uniform buffer binding ES 3.0 and WebGL2 promise (GL_MAX_UNIFORM_BLOCK_SIZE).
+#define RC_GL_MAX_UNIFORM_BINDING_SIZE 16384u
+
+// WebGPU's alignment for a uniform buffer binding's offset.
+#define RC_GL_UNIFORM_OFFSET_ALIGNMENT 256u
+
+// The largest vertex buffer stride WebGL allows, where WebGPU allows 2048.
+#define RC_GL_MAX_VERTEX_STRIDE 255u
+
+// ---- commands ----
+
+typedef enum rc_gl_command_type {
+    RC_GL_COMMAND_TYPE_NONE = 0,
+    RC_GL_COMMAND_TYPE_BEGIN_RENDER_PASS,
+    RC_GL_COMMAND_TYPE_SET_PIPELINE,
+    RC_GL_COMMAND_TYPE_SET_BIND_GROUP,
+    RC_GL_COMMAND_TYPE_SET_VERTEX_BUFFER,
+    RC_GL_COMMAND_TYPE_DRAW,
+    RC_GL_COMMAND_TYPE_END_RENDER_PASS
+} rc_gl_command_type;
+
+// Part of a buffer: a vertex buffer slot's, or a bind group entry's.
+typedef struct rc_gl_buffer_range {
+    rc_gfx_buffer buffer;
+    uint32_t offset;
+    uint32_t size;
+} rc_gl_buffer_range;
+
+// A bind group set at a group index.
+typedef struct rc_gl_set_bind_group {
+    rc_gfx_bind_group group;
+    uint32_t index;
+} rc_gl_set_bind_group;
+
+// A vertex buffer set at a slot.
+typedef struct rc_gl_set_vertex_buffer {
+    rc_gl_buffer_range range;
+    uint32_t slot;
+} rc_gl_set_vertex_buffer;
+
+// A draw's counts, as GL takes them.
+typedef struct rc_gl_draw {
+    GLsizei vertex_count;
+    GLsizei instance_count;
+    GLint first_vertex;
+} rc_gl_draw;
+
+// One recorded command, for submit to replay.
+typedef struct rc_gl_command {
+    uint8_t type;  // rc_gl_command_type
+    union {
+        rc_gfx_render_pass_desc begin_render_pass;
+        rc_gfx_render_pipeline set_pipeline;
+        rc_gl_set_bind_group set_bind_group;
+        rc_gl_set_vertex_buffer set_vertex_buffer;
+        rc_gl_draw draw;
+    };
+} rc_gl_command;
+
+#define RC_ARRAY_TYPE rc_gl_command
+#define RC_ARRAY_NAME gl_command
+#include "richc/array.template.h"
+
+#define RC_ARRAY_TYPE rc_array_gl_command
+#define RC_ARRAY_NAME gl_command_list
+#include "richc/array.template.h"
+
+// ---- objects ----
+
+// A texture: its GL texture, and whether its contents are defined. WebGPU's textures start as
+// zeros, and a discarded attachment reads as zeros again, where GL's are undefined, so a render
+// pass that loads an undefined texture clears it to zeros first.
+typedef struct rc_gl_texture {
+    GLuint name;
+    rc_vec2i size;
+    uint32_t mip_level_count;
+    uint8_t format;  // rc_gfx_texture_format
+    bool defined;
+    bool surface;    // the surface's, which owns it
+} rc_gl_texture;
+
+// A mapped buffer's contents, in an arena of their own, which unmap uploads. {0} when not mapped.
+typedef struct rc_gl_mapping {
+    rc_arena arena;
+    rc_span_bytes contents;
+} rc_gl_mapping;
+
+// A buffer: its GL buffer, and its contents while it is mapped.
+typedef struct rc_gl_buffer {
+    GLuint name;
+    uint32_t size;
+    uint32_t usage;  // rc_gfx_buffer_usage bits
+    rc_gl_mapping mapping;
+} rc_gl_buffer;
+
+// A shader module: the package it was made from, which outlives it.
+typedef struct rc_gl_shader_module {
+    const rc_shader_package *package;
+} rc_gl_shader_module;
+
+// The formats of a pipeline's colour targets, or of a render pass's colour attachments, in order.
+typedef struct rc_gl_formats {
+    uint8_t formats[RC_GFX_MAX_COLOR_ATTACHMENTS];  // rc_gfx_texture_format; NONE past the last
+} rc_gl_formats;
+
+// One binding in a bind group layout.
+typedef struct rc_gl_layout_entry {
+    uint32_t min_size;
+    uint16_t binding;
+    uint8_t type;   // rc_shader_binding_type; NONE past the last
+    uint8_t point;  // its GL uniform buffer binding point
+} rc_gl_layout_entry;
+
+// One group of a pipeline's 'auto' layout, in binding order, owned by the pipeline.
+typedef struct rc_gl_bind_group_layout {
+    rc_gfx_render_pipeline pipeline;
+    uint32_t group;
+    rc_gl_layout_entry entries[RC_GFX_MAX_BIND_GROUP_ENTRIES];
+} rc_gl_bind_group_layout;
+
+// One buffer a bind group binds, at its GL binding point.
+typedef struct rc_gl_binding {
+    rc_gl_buffer_range range;
+    uint8_t point;
+} rc_gl_binding;
+
+// A bind group: what it binds, and the pipeline and group whose layout it was made against, which
+// it may be used with only.
+typedef struct rc_gl_bind_group {
+    rc_gfx_render_pipeline pipeline;
+    uint32_t group;
+    uint32_t binding_count;
+    rc_gl_binding bindings[RC_GFX_MAX_BIND_GROUP_ENTRIES];
+} rc_gl_bind_group;
+
+// The layouts of the vertex buffers a pipeline reads, by slot.
+typedef struct rc_gl_vertex_layouts {
+    rc_gfx_vertex_buffer_layout buffers[RC_GFX_MAX_VERTEX_BUFFERS];
+} rc_gl_vertex_layouts;
+
+// A render pipeline: its GL program and vertex array, the state a draw sets, the formats it draws
+// to, the vertex buffers it reads, and its layout's groups: group_count of them, up to the last
+// that has a binding, each of which a draw needs a bind group for.
+typedef struct rc_gl_pipeline {
+    GLuint program;
+    GLuint vertex_array;
+    GLenum mode;
+    GLenum front_face;
+    GLenum cull_face;    // 0 to cull nothing
+    GLenum depth_func;   // 0 for no depth test
+    GLboolean depth_write;
+    rc_gl_formats targets;
+    uint8_t depth_format;  // rc_gfx_texture_format
+    rc_gl_vertex_layouts vertex;
+    uint32_t group_count;
+    rc_gfx_bind_group_layout layouts[RC_GFX_MAX_BIND_GROUPS];
+} rc_gl_pipeline;
+
+// A command encoder: what it has recorded, and while it records a render pass, what draws check:
+// the pass's formats, and the pipeline, bind groups and vertex buffers set.
+typedef struct rc_gl_encoder {
+    rc_array_gl_command commands;
+    rc_gl_formats attachments;
+    uint8_t depth_format;  // rc_gfx_texture_format
+    bool in_render_pass;
+    rc_gfx_render_pipeline pipeline;
+    rc_gfx_bind_group bind_groups[RC_GFX_MAX_BIND_GROUPS];
+    rc_gl_buffer_range vertex_buffers[RC_GFX_MAX_VERTEX_BUFFERS];
+} rc_gl_encoder;
+
+// A finished encoder's commands, waiting to be submitted.
+typedef struct rc_gl_command_buffer {
+    rc_array_gl_command commands;
+} rc_gl_command_buffer;
+
+// A framebuffer for a render pass's attachments, by their GL textures (0 for none).
+typedef struct rc_gl_framebuffer {
+    GLuint color;
+    GLuint depth;
+    GLuint framebuffer;
+} rc_gl_framebuffer;
+
+#define RC_ARRAY_TYPE rc_gl_framebuffer
+#define RC_ARRAY_NAME gl_framebuffer
+#include "richc/array.template.h"
+
+#define RC_GENPOOL_TYPE rc_gl_texture
+#define RC_GENPOOL_NAME gl_texture
+#define RC_GENPOOL_HANDLE rc_gfx_texture
+#include "richc/genpool.template.h"
+
+#define RC_GENPOOL_TYPE rc_gl_buffer
+#define RC_GENPOOL_NAME gl_buffer
+#define RC_GENPOOL_HANDLE rc_gfx_buffer
+#include "richc/genpool.template.h"
+
+#define RC_GENPOOL_TYPE rc_gl_shader_module
+#define RC_GENPOOL_NAME gl_shader_module
+#define RC_GENPOOL_HANDLE rc_gfx_shader_module
+#include "richc/genpool.template.h"
+
+#define RC_GENPOOL_TYPE rc_gl_pipeline
+#define RC_GENPOOL_NAME gl_pipeline
+#define RC_GENPOOL_HANDLE rc_gfx_render_pipeline
+#include "richc/genpool.template.h"
+
+#define RC_GENPOOL_TYPE rc_gl_bind_group_layout
+#define RC_GENPOOL_NAME gl_bind_group_layout
+#define RC_GENPOOL_HANDLE rc_gfx_bind_group_layout
+#include "richc/genpool.template.h"
+
+#define RC_GENPOOL_TYPE rc_gl_bind_group
+#define RC_GENPOOL_NAME gl_bind_group
+#define RC_GENPOOL_HANDLE rc_gfx_bind_group
+#include "richc/genpool.template.h"
+
+#define RC_GENPOOL_TYPE rc_gl_encoder
+#define RC_GENPOOL_NAME gl_encoder
+#define RC_GENPOOL_HANDLE rc_gfx_command_encoder
+#include "richc/genpool.template.h"
+
+#define RC_GENPOOL_TYPE rc_gl_command_buffer
+#define RC_GENPOOL_NAME gl_command_buffer
+#define RC_GENPOOL_HANDLE rc_gfx_command_buffer
+#include "richc/genpool.template.h"
+
+// ---- the backend ----
+
+// The surface: its format once configured, and the GL texture that holds each frame's texture,
+// kept from frame to frame and made again when the window's size changes.
+typedef struct rc_gl_surface {
+    GLuint texture;
+    rc_vec2i size;
+    uint8_t format;  // rc_gfx_texture_format
+
+    // This frame's texture, or none until render takes it
+    rc_gfx_texture current;
+} rc_gl_surface;
+
+// Everything the backend holds for the device. {0} is no device.
+typedef struct rc_gl_backend {
+    bool initialised;
+
+    rc_gl_context context;
+    rc_gl_window window;
+    rc_arena arena;
+
+    rc_genpool_gl_texture textures;
+    rc_genpool_gl_buffer buffers;
+    rc_genpool_gl_shader_module shader_modules;
+    rc_genpool_gl_pipeline pipelines;
+    rc_genpool_gl_bind_group_layout layouts;
+    rc_genpool_gl_bind_group bind_groups;
+    rc_genpool_gl_encoder encoders;
+    rc_genpool_gl_command_buffer command_buffers;
+
+    // Emptied command arrays, for the next encoders
+    rc_array_gl_command_list spare_commands;
+
+    // Framebuffers made for render passes, kept until one of their textures goes
+    rc_array_gl_framebuffer framebuffers;
+
+    rc_gl_surface surface;
+} rc_gl_backend;
+
+// The device, or {0} if there is none.
+extern rc_gl_backend rc_gl_the_backend;
+
+// ---- shared within the backend ----
+
+// How many attributes a vertex buffer layout has: those before the first with no format.
+static inline uint32_t rc_gl_attribute_count(const rc_gfx_vertex_buffer_layout *layout)
+{
+    uint32_t count = 0;
+
+    while (count < RC_GFX_MAX_VERTEX_ATTRIBUTES && layout->attributes[count].format != RC_GFX_VERTEX_FORMAT_NONE) {
+        count++;
+    }
+
+    return count;
+}
+
+// How many floats an rc_gfx_vertex_format holds.
+static inline uint32_t rc_gl_vertex_components(uint8_t format)
+{
+    switch ((rc_gfx_vertex_format)format) {
+        case RC_GFX_VERTEX_FORMAT_FLOAT32:
+            return 1;
+        case RC_GFX_VERTEX_FORMAT_FLOAT32X2:
+            return 2;
+        case RC_GFX_VERTEX_FORMAT_FLOAT32X3:
+            return 3;
+        case RC_GFX_VERTEX_FORMAT_FLOAT32X4:
+            return 4;
+        default:
+            RC_UNREACHABLE();
+    }
+}
+
+// The framebuffer drawing to the GL textures color and depth (0 for none), made the first time.
+GLuint rc_gl_framebuffer_for(GLuint color, GLuint depth);
+
+// Clear the colour buffer of the framebuffer bound for drawing to colour, unlimited by the scissor
+// or the colour mask, as WebGPU's clears are.
+void rc_gl_clear_color(rc_gfx_color colour);
+
+// Clear the depth buffer of the framebuffer bound for drawing to depth, unlimited by the scissor or
+// the depth mask, as WebGPU's clears are.
+void rc_gl_clear_depth(float depth);
+
+#ifndef NDEBUG
+// Report every GL error raised since the last check, as from where.
+void rc_gl_report_errors(rc_str where);
+#endif
+
+#endif // RC_APP_GFX_GL_BACKEND_H_

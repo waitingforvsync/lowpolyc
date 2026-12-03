@@ -30,8 +30,11 @@ target_link_libraries(richc_app PUBLIC richc richc_shader)
 # One platform per target, chosen here rather than by #if
 if(RICHC_WASM)
     target_sources(richc_app PRIVATE
+        src/gfx/gl/backend.h
+        src/gfx/gl/commands.c
         src/gfx/gl/gfx.c
         src/gfx/gl/gl.h
+        src/gfx/gl/pipeline.c
         src/platform/wasm/app.c
         src/platform/wasm/gl_context.c)
 
@@ -49,9 +52,12 @@ elseif(UNIX AND NOT APPLE)
     find_library(RICHC_EGL_LIBRARY EGL REQUIRED)
     target_include_directories(richc_app PRIVATE ${RICHC_EGL_INCLUDE_DIR})
     target_sources(richc_app PRIVATE
+        src/gfx/gl/backend.h
+        src/gfx/gl/commands.c
         src/gfx/gl/gfx.c
         src/gfx/gl/gl.c
         src/gfx/gl/gl.h
+        src/gfx/gl/pipeline.c
         src/platform/x11/app.c
         src/platform/x11/gl_context.c
         src/platform/x11/x11.h)

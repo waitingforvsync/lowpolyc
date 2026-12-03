@@ -92,6 +92,21 @@ export function createGl(canvas) {
         }
     }
 
+    // The length bytes at pointer, for WebGL to read. Copied if the memory is shared, as WebGL may
+    // refuse a view of shared memory, which a threaded module's is.
+    function bytesAt(pointer, length) {
+        const bytes = new Uint8Array(memory.buffer, pointer >>> 0, length >>> 0);
+
+        return memory.buffer instanceof ArrayBuffer ? bytes : bytes.slice();
+    }
+
+    // The UTF-8 text at pointer, up to the 0 that ends it.
+    function cstringAt(pointer) {
+        const bytes = new Uint8Array(memory.buffer, pointer >>> 0);
+
+        return textAt(pointer, bytes.indexOf(0));
+    }
+
     // Write value to the GLint at pointer.
     function writeInt(pointer, value) {
         new Int32Array(memory.buffer, pointer >>> 0, 1)[0] = value;
@@ -107,12 +122,25 @@ export function createGl(canvas) {
         gl_context_id: () => (gl ? 1 : 0),
 
         glAttachShader: (program, shader) => gl.attachShader(objectOf(program), objectOf(shader)),
+        glBindBuffer: (target, buffer) => gl.bindBuffer(target, objectOf(buffer)),
+        glBindBufferRange: (target, index, buffer, offset, size) => {
+            gl.bindBufferRange(target, index, objectOf(buffer), offset, size);
+        },
         glBindFramebuffer: (target, framebuffer) => gl.bindFramebuffer(target, objectOf(framebuffer)),
         glBindTexture: (target, texture) => gl.bindTexture(target, objectOf(texture)),
         glBindVertexArray: (array) => gl.bindVertexArray(objectOf(array)),
         glBlitFramebuffer: (srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter) => {
             gl.blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
         },
+        glBufferData: (target, size, data, usage) => {
+            if (data === 0) {
+                gl.bufferData(target, size, usage);
+            }
+            else {
+                gl.bufferData(target, bytesAt(data, size), usage);
+            }
+        },
+        glBufferSubData: (target, offset, size, data) => gl.bufferSubData(target, offset, bytesAt(data, size)),
         glCheckFramebufferStatus: (target) => gl.checkFramebufferStatus(target),
         glClearBufferfv: (buffer, drawbuffer, value) => {
             // Copies, as WebGL may refuse a view of shared memory
@@ -125,24 +153,33 @@ export function createGl(canvas) {
         glCreateProgram: () => nameOf(gl.createProgram()),
         glCreateShader: (type) => nameOf(gl.createShader(type)),
         glCullFace: (mode) => gl.cullFace(mode),
+        glDeleteBuffers: (count, buffers) => deleteAll(count, buffers, (buffer) => gl.deleteBuffer(buffer)),
+        glDeleteFramebuffers: (count, framebuffers) => {
+            deleteAll(count, framebuffers, (framebuffer) => gl.deleteFramebuffer(framebuffer));
+        },
         glDeleteProgram: (program) => gl.deleteProgram(freeName(program)),
         glDeleteShader: (shader) => gl.deleteShader(freeName(shader)),
         glDeleteTextures: (count, textures) => deleteAll(count, textures, (texture) => gl.deleteTexture(texture)),
         glDeleteVertexArrays: (count, arrays) => deleteAll(count, arrays, (array) => gl.deleteVertexArray(array)),
+        glDepthFunc: (func) => gl.depthFunc(func),
+        glDepthMask: (flag) => gl.depthMask(flag !== 0),
         glDetachShader: (program, shader) => gl.detachShader(objectOf(program), objectOf(shader)),
         glDisable: (cap) => gl.disable(cap),
         glDrawArraysInstanced: (mode, first, count, instanceCount) => {
             gl.drawArraysInstanced(mode, first, count, instanceCount);
         },
         glEnable: (cap) => gl.enable(cap),
+        glEnableVertexAttribArray: (index) => gl.enableVertexAttribArray(index),
         glFramebufferTexture2D: (target, attachment, textarget, texture, level) => {
             gl.framebufferTexture2D(target, attachment, textarget, objectOf(texture), level);
         },
         glFrontFace: (mode) => gl.frontFace(mode),
+        glGenBuffers: (count, buffers) => generate(count, buffers, () => gl.createBuffer()),
         glGenFramebuffers: (count, framebuffers) => generate(count, framebuffers, () => gl.createFramebuffer()),
         glGenTextures: (count, textures) => generate(count, textures, () => gl.createTexture()),
         glGenVertexArrays: (count, arrays) => generate(count, arrays, () => gl.createVertexArray()),
         glGetError: () => gl.getError(),
+        glGetIntegerv: (pname, data) => writeInt(data, gl.getParameter(pname)),
         glGetProgramInfoLog: (program, bufSize, length, infoLog) => {
             writeLog(gl.getProgramInfoLog(objectOf(program)) ?? '', bufSize, length, infoLog);
         },
@@ -163,6 +200,7 @@ export function createGl(canvas) {
             writeInt(params, pname === GL_COMPILE_STATUS ? Number(gl.getShaderParameter(s, pname)) :
                 logLength(gl.getShaderInfoLog(s)));
         },
+        glGetUniformBlockIndex: (program, name) => gl.getUniformBlockIndex(objectOf(program), cstringAt(name)),
         glInvalidateFramebuffer: (target, count, attachments) => {
             gl.invalidateFramebuffer(target, Array.from(new Uint32Array(memory.buffer, attachments >>> 0, count >>> 0)));
         },
@@ -183,7 +221,14 @@ export function createGl(canvas) {
         glTexStorage2D: (target, levels, internalFormat, width, height) => {
             gl.texStorage2D(target, levels, internalFormat, width, height);
         },
+        glUniformBlockBinding: (program, blockIndex, blockBinding) => {
+            gl.uniformBlockBinding(objectOf(program), blockIndex, blockBinding);
+        },
         glUseProgram: (program) => gl.useProgram(objectOf(program)),
+        glVertexAttribDivisor: (index, divisor) => gl.vertexAttribDivisor(index, divisor),
+        glVertexAttribPointer: (index, size, type, normalized, stride, pointer) => {
+            gl.vertexAttribPointer(index, size, type, normalized !== 0, stride, pointer);
+        },
         glViewport: (x, y, width, height) => gl.viewport(x, y, width, height),
     };
 

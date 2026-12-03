@@ -559,6 +559,8 @@ The headers keep their names under `richc/math/`, and their arrays under
 - **`rc_quadratic_roots.num_roots` is a `uint32_t`,** not an `int`.
 - **New in `richc/math/math.h`:** `rc_inf_f32()` and `rc_inf_f64()`, positive
   infinity, and `rc_pi_f32()` and `rc_pi_f64()`.
+- **New in `richc/math/math.h`:** `rc_min_u32` and `rc_max_u32`, which `rc_min`
+  and `rc_max` also pick for a `uint32_t`.
 - **`rc_mat44f_make_perspective_inf` is gone.** Pass `rc_inf_f32()` as `z_far` to
   `rc_mat44f_make_perspective_reversed` for the same matrix, or to
   `rc_mat44f_make_perspective` for one with the near plane at depth 0.

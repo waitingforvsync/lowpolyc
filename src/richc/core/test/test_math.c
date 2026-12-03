@@ -17,6 +17,13 @@ RC_TEST(math, min_max)
     RC_CHECK(rc_max_i32(3, 7), ==, 7);
     RC_CHECK(rc_min_i32(INT32_MIN, INT32_MAX), ==, INT32_MIN);
     RC_CHECK(rc_max_i32(INT32_MIN, INT32_MAX), ==, INT32_MAX);
+    RC_CHECK(rc_min_u32(3u, 7u), ==, 3u);
+    RC_CHECK(rc_max_u32(3u, 7u), ==, 7u);
+    RC_CHECK(rc_min_u32(0u, UINT32_MAX), ==, 0u);
+    RC_CHECK(rc_max_u32(0u, UINT32_MAX), ==, UINT32_MAX);
+
+    // Unsigned throughout: what would be negative as an int32_t is the larger
+    RC_CHECK(rc_max_u32(0x80000000u, 1u), ==, 0x80000000u);
     RC_CHECK(rc_min_i64(-5, 2), ==, -5);
     RC_CHECK(rc_max_i64(-5, 2), ==, 2);
     RC_CHECK(rc_min_i64(INT64_MIN, INT64_MAX), ==, INT64_MIN);
@@ -105,6 +112,8 @@ RC_TEST(math, picking_integer_types)
     RC_CHECK(rc_max(3, 7), ==, 7);
     RC_CHECK(rc_min(-big, big), ==, -big);
     RC_CHECK(rc_max(-big, big), ==, big);
+    RC_CHECK(rc_min(0x80000000u, 1u), ==, 1u);
+    RC_CHECK(rc_max(0x80000000u, 1u), ==, 0x80000000u);
     RC_CHECK(rc_min(-1.5f, 2.0f), ==, -1.5f);
     RC_CHECK(rc_max(-1.5f, 2.0f), ==, 2.0f);
     RC_CHECK(rc_min(-2.0, -7.0), ==, -7.0);
@@ -117,6 +126,7 @@ RC_TEST(math, picking_integer_types)
     // Each picks the width of its first argument
     RC_CHECK_TRUE(IS_TYPE(rc_min(3, 7), int32_t));
     RC_CHECK_TRUE(IS_TYPE(rc_max(big, big), int64_t));
+    RC_CHECK_TRUE(IS_TYPE(rc_min(3u, 7u), uint32_t));
     RC_CHECK_TRUE(IS_TYPE(rc_min(1.0f, 2.0f), float));
     RC_CHECK_TRUE(IS_TYPE(rc_max(1.0, 2.0), double));
     RC_CHECK_TRUE(IS_TYPE(rc_sgn(big), int64_t));
