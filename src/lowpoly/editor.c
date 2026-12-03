@@ -8,15 +8,12 @@
 #include "richc/app/app.h"
 #include "richc/gfx/gfx.h"
 
-// The editor's state: the GPU objects it draws with, and which colour it clears to.
+// The editor's state: which colour it clears to.
 typedef struct editor {
-    rc_gfx_device device;
-    rc_gfx_queue queue;
-    rc_gfx_surface surface;
     bool alt_colour;
 } editor;
 
-// On wasm, rc_app_run returns before the first frame, so the state cannot live on the stack.
+// On wasm, rc_app_run returns before the first render, so the state cannot live on the stack.
 static editor the_editor;
 
 // The colour to clear the window to.
@@ -30,23 +27,22 @@ static rc_gfx_color editor_clear_colour(const editor *ed)
 }
 
 
-// Make the GPU objects, once the window is open.
+// Set up the GPU, once the window is open. Without one there is nothing to show; the reason has
+// already been reported.
 static void editor_init(void *user)
 {
-    editor *ed = user;
+    (void)user;
 
-    // Without a GPU the window stays blank; the reason has already been reported
-    ed->device = rc_gfx_device_make();
-    if (rc_gfx_device_is_none(ed->device)) {
+    if (!rc_gfx_init()) {
+        rc_app_quit(1);
         return;
     }
 
-    ed->queue = rc_gfx_device_queue(ed->device);
-    ed->surface = rc_gfx_surface_make(ed->device);
+    rc_gfx_surface_configure(&(rc_gfx_surface_desc) {.format = rc_gfx_surface_preferred_format()});
 }
 
 
-// Space swaps the clear colour.
+// Space swaps the clear colour, which the render that follows shows.
 static void editor_event(void *user, const rc_app_event *event)
 {
     editor *ed = user;
@@ -57,50 +53,31 @@ static void editor_event(void *user, const rc_app_event *event)
 }
 
 
-// Clear the window and show it.
-static void editor_draw(const editor *ed)
+// Nothing moves on its own, so sleep until the next event.
+static uint64_t editor_update(void *user, uint64_t elapsed)
 {
-    rc_gfx_command_encoder encoder = rc_gfx_command_encoder_make(ed->device);
+    (void)user;
+    (void)elapsed;
+    return RC_APP_UNTIL_EVENT;
+}
+
+
+// Clear the window. It is drawn only after an event, or when it is shown or resized.
+static void editor_render(void *user, float fraction)
+{
+    const editor *ed = user;
+    rc_gfx_command_encoder encoder = rc_gfx_command_encoder_make();
     rc_gfx_render_pass pass = rc_gfx_command_encoder_begin_render_pass(encoder, &(rc_gfx_render_pass_desc) {
-        .color = {{
-            .view = rc_gfx_surface_current_view(ed->surface),
+        .color_attachments = {{
+            .view = rc_gfx_texture_view_make(rc_gfx_surface_current_texture(), NULL),
             .load_op = RC_GFX_LOAD_OP_CLEAR,
             .clear_value = editor_clear_colour(ed)
-        }},
-        .color_count = 1
+        }}
     });
 
+    (void)fraction;
     rc_gfx_render_pass_end(pass);
-    rc_gfx_queue_submit(ed->queue, rc_gfx_command_encoder_finish(encoder));
-    rc_gfx_surface_present(ed->surface);
-}
-
-
-// Draw a frame, if there is a surface to draw it on.
-static void editor_frame(void *user)
-{
-    editor *ed = user;
-
-    if (rc_gfx_surface_is_none(ed->surface)) {
-        return;
-    }
-
-    editor_draw(ed);
-}
-
-
-// Release the GPU objects, before the window closes.
-static void editor_deinit(void *user)
-{
-    editor *ed = user;
-
-    if (!rc_gfx_surface_is_none(ed->surface)) {
-        rc_gfx_surface_release(ed->surface);
-    }
-
-    if (!rc_gfx_device_is_none(ed->device)) {
-        rc_gfx_device_release(ed->device);
-    }
+    rc_gfx_queue_submit(rc_gfx_command_encoder_finish(encoder));
 }
 
 
@@ -113,8 +90,8 @@ int32_t editor_run(void)
         .user = &the_editor,
         .init = editor_init,
         .event = editor_event,
-        .frame = editor_frame,
-        .deinit = editor_deinit
+        .update = editor_update,
+        .render = editor_render
     });
 }
 

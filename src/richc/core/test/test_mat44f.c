@@ -162,11 +162,11 @@ RC_TEST(mat44f, ortho)
     rc_vec4f point = rc_vec4f_make(1.5f, 0.5f, -2.5f, 1.0f);
     rc_vec4f back = rc_mat44f_vec4f_mul(rc_mat44f_inverse(projection), rc_mat44f_vec4f_mul(projection, point));
 
-    // The near face lands on depth 1 and the far face on 0, while x and y run from -1 to 1
-    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(0.0f, 0.0f, -1.0f, 1.0f)), ==, rc_vec4f_make(-1.0f, -1.0f, 1.0f, 1.0f));
-    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(4.0f, 2.0f, -5.0f, 1.0f)), ==, rc_vec4f_make(1.0f, 1.0f, 0.0f, 1.0f));
-    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(0.0f, 2.0f, -5.0f, 1.0f)), ==, rc_vec4f_make(-1.0f, 1.0f, 0.0f, 1.0f));
-    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(4.0f, 0.0f, -1.0f, 1.0f)), ==, rc_vec4f_make(1.0f, -1.0f, 1.0f, 1.0f));
+    // The near face lands on depth 0 and the far face on 1, while x and y run from -1 to 1
+    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(0.0f, 0.0f, -1.0f, 1.0f)), ==, rc_vec4f_make(-1.0f, -1.0f, 0.0f, 1.0f));
+    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(4.0f, 2.0f, -5.0f, 1.0f)), ==, rc_vec4f_make(1.0f, 1.0f, 1.0f, 1.0f));
+    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(0.0f, 2.0f, -5.0f, 1.0f)), ==, rc_vec4f_make(-1.0f, 1.0f, 1.0f, 1.0f));
+    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(4.0f, 0.0f, -1.0f, 1.0f)), ==, rc_vec4f_make(1.0f, -1.0f, 0.0f, 1.0f));
     RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(2.0f, 1.0f, -3.0f, 1.0f)), ==, rc_vec4f_make(0.0f, 0.0f, 0.5f, 1.0f));
     RC_CHECK(back, ~=, point);
 }
@@ -177,10 +177,10 @@ RC_TEST(mat44f, ortho_2d)
     rc_mat44f projection = rc_mat44f_make_ortho_2d(640.0f, 480.0f);
 
     // y runs down the screen and up clip space; z = 0 is on the near plane
-    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(0.0f, 0.0f, 0.0f, 1.0f)), ~=, rc_vec4f_make(-1.0f, 1.0f, 1.0f, 1.0f));
-    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(640.0f, 480.0f, 0.0f, 1.0f)), ~=, rc_vec4f_make(1.0f, -1.0f, 1.0f, 1.0f));
-    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(320.0f, 240.0f, 0.0f, 1.0f)), ~=, rc_vec4f_make(0.0f, 0.0f, 1.0f, 1.0f));
-    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(640.0f, 0.0f, -1.0f, 1.0f)), ~=, rc_vec4f_make(1.0f, 1.0f, 0.0f, 1.0f));
+    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(0.0f, 0.0f, 0.0f, 1.0f)), ~=, rc_vec4f_make(-1.0f, 1.0f, 0.0f, 1.0f));
+    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(640.0f, 480.0f, 0.0f, 1.0f)), ~=, rc_vec4f_make(1.0f, -1.0f, 0.0f, 1.0f));
+    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(320.0f, 240.0f, 0.0f, 1.0f)), ~=, rc_vec4f_make(0.0f, 0.0f, 0.0f, 1.0f));
+    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_make(640.0f, 0.0f, -1.0f, 1.0f)), ~=, rc_vec4f_make(1.0f, 1.0f, 1.0f, 1.0f));
 }
 
 
@@ -246,19 +246,30 @@ RC_TEST(mat44f, inverse_of_a_transform)
 }
 
 
+// Where view point v lands on screen: clip x, y and depth, divided by w.
+static rc_vec3f projected(rc_mat44f projection, rc_vec3f v)
+{
+    rc_vec4f clip = rc_mat44f_vec4f_mul(projection, rc_vec4f_from_vec3f(v, 1.0f));
+
+    return rc_vec3f_make(clip.x / clip.w, clip.y / clip.w, clip.z / clip.w);
+}
+
+
 RC_TEST(mat44f, perspective)
 {
-    rc_mat44f projection = rc_mat44f_make_perspective(1.5707963f, 2.0f, 1.0f, 5.0f);
+    rc_mat44f projection = rc_mat44f_make_perspective(rc_pi_f32() / 2.0f, 2.0f, 1.0f, 5.0f);
     rc_vec4f near_centre = rc_mat44f_vec4f_mul(projection, rc_vec4f_make(0.0f, 0.0f, -1.0f, 1.0f));
     rc_vec4f far_centre = rc_mat44f_vec4f_mul(projection, rc_vec4f_make(0.0f, 0.0f, -5.0f, 1.0f));
     rc_vec4f edge = rc_mat44f_vec4f_mul(projection, rc_vec4f_make(2.0f, 1.0f, -1.0f, 1.0f));
     rc_vec4f middle = rc_mat44f_vec4f_mul(projection, rc_vec4f_make(0.3f, 0.7f, -3.0f, 1.0f));
 
-    // A 90 degree field of view, 2:1, near 1 and far 5: the near plane lands on depth 1 and the
-    // far one on depth 0
-    RC_CHECK(near_centre, ~=, rc_vec4f_make(0.0f, 0.0f, 1.0f, 1.0f));
-    RC_CHECK(near_centre.z / near_centre.w, ~=, 1.0f);
-    RC_CHECK(far_centre, ~=, rc_vec4f_make(0.0f, 0.0f, 0.0f, 5.0f));
+    // A 90 degree field of view, 2:1, near 1 and far 5: the near plane lands on depth 0 exactly
+    // and the far one on depth 1
+    RC_CHECK(near_centre, ==, rc_vec4f_make(0.0f, 0.0f, 0.0f, 1.0f));
+    RC_CHECK(far_centre, ~=, rc_vec4f_make(0.0f, 0.0f, 5.0f, 5.0f));
+
+    // Depth grows with distance, linearly in 1 / distance: five sixths of the way from near to far
+    RC_CHECK(middle.z / middle.w, ~=, 0.8333333f);
 
     // x is scaled by focal / aspect and y by focal, which is 1 here
     RC_CHECK(edge.x, ~=, 1.0f);
@@ -269,22 +280,57 @@ RC_TEST(mat44f, perspective)
 }
 
 
-RC_TEST(mat44f, perspective_inf)
+RC_TEST(mat44f, perspective_infinite)
 {
-    rc_mat44f infinite = rc_mat44f_make_perspective_inf(1.5707963f, 1.0f, 2.0f);
-    rc_mat44f distant = rc_mat44f_make_perspective(1.5707963f, 1.0f, 2.0f, 100000.0f);
-    rc_vec4f near_centre = rc_mat44f_vec4f_mul(infinite, rc_vec4f_make(0.0f, 0.0f, -2.0f, 1.0f));
-    rc_vec4f far_point = rc_mat44f_vec4f_mul(infinite, rc_vec4f_make(0.0f, 0.0f, -1000.0f, 1.0f));
-    rc_vec4f from_infinite = rc_mat44f_vec4f_mul(infinite, rc_vec4f_make(1.0f, -1.0f, -50.0f, 1.0f));
-    rc_vec4f from_distant = rc_mat44f_vec4f_mul(distant, rc_vec4f_make(1.0f, -1.0f, -50.0f, 1.0f));
+    rc_mat44f infinite = rc_mat44f_make_perspective(rc_pi_f32() / 2.0f, 1.0f, 2.0f, rc_inf_f32());
+    rc_mat44f distant = rc_mat44f_make_perspective(rc_pi_f32() / 2.0f, 1.0f, 2.0f, 100000.0f);
+    rc_vec3f point = rc_vec3f_make(1.0f, -1.0f, -50.0f);
 
-    // The near plane lands on depth 1, and a point further off on z_near / distance
-    RC_CHECK(near_centre.z / near_centre.w, ~=, 1.0f);
-    RC_CHECK(far_point.z / far_point.w, ~=, 2.0f / 1000.0f);
+    // Every entry is finite: none is infinity over infinity
+    RC_CHECK(infinite.cz, ==, rc_vec4f_make(0.0f, 0.0f, -1.0f, -1.0f));
+    RC_CHECK(infinite.cw, ==, rc_vec4f_make(0.0f, 0.0f, -2.0f, 0.0f));
+
+    // The near plane lands on depth 0, a point further off on 1 - z_near / distance, and depth
+    // never reaches 1
+    RC_CHECK(projected(infinite, rc_vec3f_make(0.0f, 0.0f, -2.0f)).z, ==, 0.0f);
+    RC_CHECK(projected(infinite, rc_vec3f_make(0.0f, 0.0f, -1000.0f)).z, ~=, 1.0f - 2.0f / 1000.0f);
+    RC_CHECK(projected(infinite, rc_vec3f_make(0.0f, 0.0f, -1e30f)).z, <=, 1.0f);
 
     // It agrees with a projection whose far plane is a long way off
-    RC_CHECK(from_infinite.x, ~=, from_distant.x);
-    RC_CHECK(from_infinite.y, ~=, from_distant.y);
-    RC_CHECK(from_infinite.z / from_infinite.w, ~=, from_distant.z / from_distant.w);
-    RC_CHECK(from_infinite.w, ~=, from_distant.w);
+    RC_CHECK(projected(infinite, point), ~=, projected(distant, point));
+}
+
+
+RC_TEST(mat44f, perspective_reversed)
+{
+    rc_mat44f projection = rc_mat44f_make_perspective_reversed(rc_pi_f32() / 2.0f, 2.0f, 1.0f, 5.0f);
+    rc_mat44f forward = rc_mat44f_make_perspective(rc_pi_f32() / 2.0f, 2.0f, 1.0f, 5.0f);
+    rc_vec3f point = rc_vec3f_make(0.3f, 0.7f, -3.0f);
+
+    // The near plane lands on depth 1 and the far one on 0
+    RC_CHECK(projected(projection, rc_vec3f_make(0.0f, 0.0f, -1.0f)).z, ~=, 1.0f);
+    RC_CHECK(projected(projection, rc_vec3f_make(0.0f, 0.0f, -5.0f)).z, ~=, 0.0f);
+
+    // Between them, depth is one minus the forward projection's, and x, y and w are the same
+    RC_CHECK(projected(projection, point).z, ~=, 1.0f - projected(forward, point).z);
+    RC_CHECK(projected(projection, point).x, ==, projected(forward, point).x);
+    RC_CHECK(projected(projection, point).y, ==, projected(forward, point).y);
+    RC_CHECK(rc_mat44f_vec4f_mul(projection, rc_vec4f_from_vec3f(point, 1.0f)).w, ==, 3.0f);
+}
+
+
+RC_TEST(mat44f, perspective_reversed_infinite)
+{
+    rc_mat44f infinite = rc_mat44f_make_perspective_reversed(rc_pi_f32() / 2.0f, 1.0f, 2.0f, rc_inf_f32());
+    rc_mat44f distant = rc_mat44f_make_perspective_reversed(rc_pi_f32() / 2.0f, 1.0f, 2.0f, 100000.0f);
+    rc_vec3f point = rc_vec3f_make(1.0f, -1.0f, -50.0f);
+
+    // Depth is exactly z_near / distance
+    RC_CHECK(infinite.cz, ==, rc_vec4f_make(0.0f, 0.0f, 0.0f, -1.0f));
+    RC_CHECK(infinite.cw, ==, rc_vec4f_make(0.0f, 0.0f, 2.0f, 0.0f));
+    RC_CHECK(projected(infinite, rc_vec3f_make(0.0f, 0.0f, -2.0f)).z, ==, 1.0f);
+    RC_CHECK(projected(infinite, rc_vec3f_make(0.0f, 0.0f, -1000.0f)).z, ==, 2.0f / 1000.0f);
+
+    // It agrees with a projection whose far plane is a long way off
+    RC_CHECK(projected(infinite, point), ~=, projected(distant, point));
 }

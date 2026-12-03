@@ -6,6 +6,7 @@ add_executable(richc_app_test
     test_font.c
     test_image.c
     test_keys.c
+    test_loop.c
     test_sdf.c
     test_ttf.c
 )

@@ -197,9 +197,9 @@ uint32_t rc_str_utf8_count(rc_str s);
 
 // ---- conversion ----
 
-// s as a C string. If a null already follows the text, we hand back s.data itself; otherwise we
-// copy what fits into buf, terminate it and return buf (NULL if there is no buf). Reads the byte
-// after the text.
+// s as a C string in buf: as much of the text as fits, then a terminator. Returns buf, or NULL if
+// there is no buf (buf_size 0). It always copies, as a view says nothing about the byte after its
+// text; an rc_mstr is already terminated, and rc_mstr_as_cstr hands it over as it is.
 const char *rc_str_as_cstr(rc_str s, char *buf, uint32_t buf_size);
 
 // ---- numbers ----

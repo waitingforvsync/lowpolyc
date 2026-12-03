@@ -213,11 +213,11 @@ RC_TEST(math_sin, zeros_keep_their_sign)
 
 RC_TEST(math_sin, infinity_and_nan)
 {
-    RC_CHECK_TRUE(trig_is_nan_f64(rc_sin_f64(rc_bitcast_u64(0x7ff0000000000000ull))));
-    RC_CHECK_TRUE(trig_is_nan_f64(rc_sin_f64(rc_bitcast_u64(0xfff0000000000000ull))));
+    RC_CHECK_TRUE(trig_is_nan_f64(rc_sin_f64(rc_inf_f64())));
+    RC_CHECK_TRUE(trig_is_nan_f64(rc_sin_f64(-rc_inf_f64())));
     RC_CHECK_TRUE(trig_is_nan_f64(rc_sin_f64(rc_bitcast_u64(0x7ff8000000000000ull))));
-    RC_CHECK_TRUE(trig_is_nan_f32(rc_sin_f32(rc_bitcast_u32(0x7f800000u))));
-    RC_CHECK_TRUE(trig_is_nan_f32(rc_sin_f32(rc_bitcast_u32(0xff800000u))));
+    RC_CHECK_TRUE(trig_is_nan_f32(rc_sin_f32(rc_inf_f32())));
+    RC_CHECK_TRUE(trig_is_nan_f32(rc_sin_f32(-rc_inf_f32())));
     RC_CHECK_TRUE(trig_is_nan_f32(rc_sin_f32(rc_bitcast_u32(0x7fc00000u))));
 }
 
@@ -311,11 +311,11 @@ RC_TEST(math_cos, zeros_give_one)
 
 RC_TEST(math_cos, infinity_and_nan)
 {
-    RC_CHECK_TRUE(trig_is_nan_f64(rc_cos_f64(rc_bitcast_u64(0x7ff0000000000000ull))));
-    RC_CHECK_TRUE(trig_is_nan_f64(rc_cos_f64(rc_bitcast_u64(0xfff0000000000000ull))));
+    RC_CHECK_TRUE(trig_is_nan_f64(rc_cos_f64(rc_inf_f64())));
+    RC_CHECK_TRUE(trig_is_nan_f64(rc_cos_f64(-rc_inf_f64())));
     RC_CHECK_TRUE(trig_is_nan_f64(rc_cos_f64(rc_bitcast_u64(0x7ff8000000000000ull))));
-    RC_CHECK_TRUE(trig_is_nan_f32(rc_cos_f32(rc_bitcast_u32(0x7f800000u))));
-    RC_CHECK_TRUE(trig_is_nan_f32(rc_cos_f32(rc_bitcast_u32(0xff800000u))));
+    RC_CHECK_TRUE(trig_is_nan_f32(rc_cos_f32(rc_inf_f32())));
+    RC_CHECK_TRUE(trig_is_nan_f32(rc_cos_f32(-rc_inf_f32())));
     RC_CHECK_TRUE(trig_is_nan_f32(rc_cos_f32(rc_bitcast_u32(0x7fc00000u))));
 }
 
@@ -413,11 +413,11 @@ RC_TEST(math_tan, zeros_keep_their_sign)
 
 RC_TEST(math_tan, infinity_and_nan)
 {
-    RC_CHECK_TRUE(trig_is_nan_f64(rc_tan_f64(rc_bitcast_u64(0x7ff0000000000000ull))));
-    RC_CHECK_TRUE(trig_is_nan_f64(rc_tan_f64(rc_bitcast_u64(0xfff0000000000000ull))));
+    RC_CHECK_TRUE(trig_is_nan_f64(rc_tan_f64(rc_inf_f64())));
+    RC_CHECK_TRUE(trig_is_nan_f64(rc_tan_f64(-rc_inf_f64())));
     RC_CHECK_TRUE(trig_is_nan_f64(rc_tan_f64(rc_bitcast_u64(0x7ff8000000000000ull))));
-    RC_CHECK_TRUE(trig_is_nan_f32(rc_tan_f32(rc_bitcast_u32(0x7f800000u))));
-    RC_CHECK_TRUE(trig_is_nan_f32(rc_tan_f32(rc_bitcast_u32(0xff800000u))));
+    RC_CHECK_TRUE(trig_is_nan_f32(rc_tan_f32(rc_inf_f32())));
+    RC_CHECK_TRUE(trig_is_nan_f32(rc_tan_f32(-rc_inf_f32())));
     RC_CHECK_TRUE(trig_is_nan_f32(rc_tan_f32(rc_bitcast_u32(0x7fc00000u))));
 }
 

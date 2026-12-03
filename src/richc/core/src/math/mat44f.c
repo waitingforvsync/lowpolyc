@@ -81,8 +81,8 @@ rc_mat44f rc_mat44f_make_ortho(float left, float right, float top, float bottom,
     return (rc_mat44f) {
         rc_vec4f_scalar_mul(rc_vec4f_make_unitx(), 2.0f / width),
         rc_vec4f_scalar_mul(rc_vec4f_make_unity(), 2.0f / height),
-        rc_vec4f_scalar_mul(rc_vec4f_make_unitz(), 1.0f / depth),
-        {-(right + left) / width, -(top + bottom) / height, z_far / depth, 1.0f}
+        rc_vec4f_scalar_mul(rc_vec4f_make_unitz(), -1.0f / depth),
+        {-(right + left) / width, -(top + bottom) / height, -z_near / depth, 1.0f}
     };
 }
 
@@ -98,27 +98,39 @@ rc_mat44f rc_mat44f_mul(rc_mat44f a, rc_mat44f b)
 }
 
 
+// Each perspective projection's depth is (z_scale * z + z_offset) / -z, for view z, and both are
+// written in terms of z_near / z_far, which is 0 when z_far is infinite: so one formula covers
+// both, where z_far / (z_near - z_far) would be infinity over infinity.
+
 rc_mat44f rc_mat44f_make_perspective(float y_fov, float aspect, float z_near, float z_far)
 {
     float focal = 1.0f / rc_tan_f32(y_fov / 2.0f);
 
+    // z_far / (z_near - z_far). The offset is this times z_near, so the near plane lands on depth
+    // 0 exactly: the two products cancel.
+    float z_scale = 1.0f / (z_near / z_far - 1.0f);
+
     return (rc_mat44f) {
         {focal / aspect, 0.0f, 0.0f, 0.0f},
         {0.0f, focal, 0.0f, 0.0f},
-        {0.0f, 0.0f, z_near / (z_far - z_near), -1.0f},
-        {0.0f, 0.0f, z_far * z_near / (z_far - z_near), 0.0f}
+        {0.0f, 0.0f, z_scale, -1.0f},
+        {0.0f, 0.0f, z_scale * z_near, 0.0f}
     };
 }
 
 
-rc_mat44f rc_mat44f_make_perspective_inf(float y_fov, float aspect, float z_near)
+rc_mat44f rc_mat44f_make_perspective_reversed(float y_fov, float aspect, float z_near, float z_far)
 {
     float focal = 1.0f / rc_tan_f32(y_fov / 2.0f);
+    float ratio = z_near / z_far;
+
+    // z_far / (z_far - z_near), which is 1 when z_far is infinite
+    float stretch = 1.0f / (1.0f - ratio);
 
     return (rc_mat44f) {
         {focal / aspect, 0.0f, 0.0f, 0.0f},
         {0.0f, focal, 0.0f, 0.0f},
-        {0.0f, 0.0f, 0.0f, -1.0f},
-        {0.0f, 0.0f, z_near, 0.0f}
+        {0.0f, 0.0f, ratio * stretch, -1.0f},
+        {0.0f, 0.0f, z_near * stretch, 0.0f}
     };
 }

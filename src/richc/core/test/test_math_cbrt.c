@@ -109,8 +109,8 @@ static bool is_nan_f64(double x)
 
 RC_TEST(math_cbrt, special_values)
 {
-    float infinity_f32 = rc_bitcast_u32(0x7f800000u);
-    double infinity_f64 = rc_bitcast_u64(0x7ff0000000000000ull);
+    float infinity_f32 = rc_inf_f32();
+    double infinity_f64 = rc_inf_f64();
 
     RC_CHECK(rc_bitcast_f32(rc_cbrt_f32(0.0f)), ==, 0u);
     RC_CHECK(rc_bitcast_f32(rc_cbrt_f32(-0.0f)), ==, SIGN_F32);

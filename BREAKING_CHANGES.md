@@ -82,10 +82,21 @@ find them.
     passes where it used to fail.
   - An invalid `rc_str` (`{0}`) no longer equals `RC_STR("")`.
   - An arena made outside a test is invalid once the first test has run.
+- **`rc_str_as_cstr` always copies into the buffer.** It used to hand back the
+  view's own text when a null followed it, which read a byte past the view.
+  Code that passed no buffer (`rc_str_as_cstr(s, NULL, 0)`) now gets `NULL`;
+  for an `rc_mstr`, use `rc_mstr_as_cstr`, which never copies.
 - **Math:** `component_min` and `component_max` on the float vectors, and so
   the boxes, compare with `<` rather than calling `fminf` and `fmaxf`. A NaN
   in the second argument now comes through, where it used to lose to the
   other.
+- **Projections put the near plane at depth 0**, as WebGPU's samples do, where
+  the old ones all reversed depth. `rc_mat44f_make_perspective`,
+  `rc_mat44f_make_ortho` and `rc_mat44f_make_ortho_2d` keep their names and
+  arguments, so code that used them with a depth compare of greater and a
+  clear of 0 now draws the far side in front. Either switch to less and a
+  clear of 1, or, for a perspective, call
+  `rc_mat44f_make_perspective_reversed`, which keeps the old depth.
 
 ## Building
 
@@ -257,8 +268,10 @@ like an old one, belongs to one thread at a time.
   character boundary, and `rc_str_utf8_is_valid` and `_count` take the whole
   string. Malformed text never traps: each maximal subpart is one step, as
   `RC_CODEPOINT_NONE`, so a cursor in the middle of a character is never mended.
+- **`rc_str_as_cstr` always copies:** see
+  [Check these first](#check-these-first).
 - **Unchanged:** everything else, including the `find`, `split`, prefix and
-  suffix functions and `rc_str_as_cstr`.
+  suffix functions.
 
 ## mstr.h
 
@@ -269,6 +282,8 @@ like an old one, belongs to one thread at a time.
 - **Lengths that would overflow `uint32_t` panic**, where they used to wrap.
 - **New:** `rc_mstr_append_utf8(s, codepoint, arena)`, which writes U+FFFD for
   a surrogate, anything past U+10FFFF, or `RC_CODEPOINT_NONE`.
+- **New:** `rc_mstr_as_cstr(&s)`, the text as a C string with no copy, which
+  `rc_str_as_cstr(s.view, NULL, 0)` used to give.
 - **Unchanged:** the other appends (integers, hex, chars), `make`, `from_str`,
   `from_cstr`, `reset`, `reserve` and `replace`.
 
@@ -542,6 +557,14 @@ The headers keep their names under `richc/math/`, and their arrays under
   files): the matrix inverses, `rc_mat33f_mul`, `rc_mat44f_mul`,
   `rc_mat34f_make_lookat` and `rc_mat44f_make_ortho`.
 - **`rc_quadratic_roots.num_roots` is a `uint32_t`,** not an `int`.
+- **New in `richc/math/math.h`:** `rc_inf_f32()` and `rc_inf_f64()`, positive
+  infinity, and `rc_pi_f32()` and `rc_pi_f64()`.
+- **`rc_mat44f_make_perspective_inf` is gone.** Pass `rc_inf_f32()` as `z_far` to
+  `rc_mat44f_make_perspective_reversed` for the same matrix, or to
+  `rc_mat44f_make_perspective` for one with the near plane at depth 0.
+- **New:** `rc_mat44f_make_perspective_reversed`, the old perspective's depth
+  (near at 1, far at 0). See [Check these first](#check-these-first) for the
+  others.
 
 ## test.h
 

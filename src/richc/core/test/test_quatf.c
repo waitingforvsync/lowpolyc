@@ -352,9 +352,9 @@ RC_TEST(quatf, is_equal)
 
 RC_TEST(quatf, make_angle_axis)
 {
-    rc_quatf quarter = rc_quatf_make_angle_axis(1.5707963f, rc_vec3f_make_unitz());
+    rc_quatf quarter = rc_quatf_make_angle_axis(rc_pi_f32() / 2.0f, rc_vec3f_make_unitz());
     rc_quatf third = rc_quatf_make_angle_axis(2.0943951f, rc_vec3f_make(1.0f, 1.0f, 1.0f));
-    rc_quatf long_axis = rc_quatf_make_angle_axis(1.5707963f, rc_vec3f_make(0.0f, 0.0f, 5.0f));
+    rc_quatf long_axis = rc_quatf_make_angle_axis(rc_pi_f32() / 2.0f, rc_vec3f_make(0.0f, 0.0f, 5.0f));
     rc_quatf none = rc_quatf_make_angle_axis(0.0f, rc_vec3f_make_unity());
 
     // A quarter turn about z is (0, 0, sin 45, cos 45)
@@ -378,12 +378,12 @@ RC_TEST(quatf, angle)
 {
     rc_quatf quarter = quarter_turn(rc_vec3f_make_unitz());
 
-    RC_CHECK(rc_quatf_angle(quarter), ~=, 1.5707963f);
+    RC_CHECK(rc_quatf_angle(quarter), ~=, rc_pi_f32() / 2.0f);
     RC_CHECK(rc_quatf_angle(third_turn()), ~=, 2.0943951f);
     RC_CHECK(rc_quatf_angle(rc_quatf_make_identity()), ==, 0.0f);
 
     // A half turn has no scalar part
-    RC_CHECK(rc_quatf_angle(rc_quatf_make(0.0f, 1.0f, 0.0f, 0.0f)), ~=, 3.1415927f);
+    RC_CHECK(rc_quatf_angle(rc_quatf_make(0.0f, 1.0f, 0.0f, 0.0f)), ~=, rc_pi_f32());
 }
 
 
@@ -418,14 +418,14 @@ RC_TEST(quatf, exp_log_pow)
 {
     rc_quatf quarter = quarter_turn(rc_vec3f_make_unitz());
     rc_quatf logarithm = rc_quatf_log(quarter);
-    rc_quatf exponential = rc_quatf_exp(rc_quatf_make(0.0f, 0.0f, 0.78539816f, 0.0f));
+    rc_quatf exponential = rc_quatf_exp(rc_quatf_make(0.0f, 0.0f, rc_pi_f32() / 4.0f, 0.0f));
     rc_quatf round_trip = rc_quatf_exp(rc_quatf_log(quarter));
     rc_quatf half = rc_quatf_pow(quarter, 0.5f);
     rc_quatf squared = rc_quatf_pow(quarter, 2.0f);
     rc_quatf log_of_real = rc_quatf_log(rc_quatf_make(0.0f, 0.0f, 0.0f, 2.0f));
 
     // The logarithm of a unit rotation is (axis angle / 2, 0)
-    RC_CHECK(logarithm.xyz, ~=, rc_vec3f_make(0.0f, 0.0f, 0.78539816f));
+    RC_CHECK(logarithm.xyz, ~=, rc_vec3f_make(0.0f, 0.0f, rc_pi_f32() / 4.0f));
     RC_CHECK(logarithm.w, ~=, 0.0f);
 
     // The exponential of a pure quaternion is the rotation it generates, and undoes the log

@@ -8,7 +8,7 @@
 // for the text plus its terminator, so cap >= len + 1.
 //
 // data and len overlay an rc_str, so s.view is a read-only view of the current text at no cost, and
-// rc_str_as_cstr(s.view, ...) never copies. Growth is geometric, like rc_array.
+// rc_mstr_as_cstr is the text as a C string, with no copy. Growth is geometric, like rc_array.
 
 #ifndef RC_MSTR_H_
 #define RC_MSTR_H_
@@ -60,6 +60,16 @@ static inline bool rc_mstr_is_valid(const rc_mstr *s)
 static inline bool rc_mstr_is_empty(const rc_mstr *s)
 {
     return s->len == 0;
+}
+
+// ---- conversion ----
+
+// The text as a C string, with no copy: the terminator is always there. Valid until the string next
+// changes. s must be valid.
+static inline const char *rc_mstr_as_cstr(const rc_mstr *s)
+{
+    RC_ASSERT(rc_mstr_is_valid(s));
+    return s->data;
 }
 
 // ---- mutation ----

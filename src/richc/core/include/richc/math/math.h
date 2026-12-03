@@ -536,6 +536,32 @@ static inline double rc_round_even_f64(double x)
 #endif
 }
 
+// ---- constants ----
+
+// Positive infinity; -rc_inf_f32() is negative infinity.
+static inline float rc_inf_f32(void)
+{
+    return rc_bitcast_u32(0x7f800000u);
+}
+
+// Positive infinity; -rc_inf_f64() is negative infinity.
+static inline double rc_inf_f64(void)
+{
+    return rc_bitcast_u64(0x7ff0000000000000ull);
+}
+
+// Pi, rounded to the nearest float.
+static inline float rc_pi_f32(void)
+{
+    return 3.14159265358979323846f;
+}
+
+// Pi, rounded to the nearest double.
+static inline double rc_pi_f64(void)
+{
+    return 3.14159265358979323846;
+}
+
 // ---- classifying ----
 
 // True unless x is infinite or NaN, which are the values whose exponent bits are all set.

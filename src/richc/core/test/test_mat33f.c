@@ -210,9 +210,9 @@ RC_TEST(mat33f, inverse_of_a_rotation_is_its_transpose)
 
 RC_TEST(mat33f, make_rotation)
 {
-    rc_mat33f about_x = rc_mat33f_make_rotation_x(1.5707963f);
-    rc_mat33f about_y = rc_mat33f_make_rotation_y(1.5707963f);
-    rc_mat33f about_z = rc_mat33f_make_rotation_z(1.5707963f);
+    rc_mat33f about_x = rc_mat33f_make_rotation_x(rc_pi_f32() / 2.0f);
+    rc_mat33f about_y = rc_mat33f_make_rotation_y(rc_pi_f32() / 2.0f);
+    rc_mat33f about_z = rc_mat33f_make_rotation_z(rc_pi_f32() / 2.0f);
     rc_mat33f thirty_z = rc_mat33f_make_rotation_z(0.52359878f);
     rc_mat33f none = rc_mat33f_make_rotation_y(0.0f);
 

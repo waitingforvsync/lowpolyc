@@ -422,23 +422,23 @@ RC_TEST(str, last_split_long_delimiter)
 
 // ---- conversion ----
 
-RC_TEST(str, as_cstr_fast)
+RC_TEST(str, as_cstr_always_copies)
 {
-    // A view already followed by a null comes back without a copy
+    // Even a view already followed by a null is copied, as the byte after a view is not its own
     rc_str s = RC_STR("hello");
     char buf[16] = {0};
     const char *c = rc_str_as_cstr(s, buf, sizeof buf);
 
-    RC_CHECK_TRUE(c == s.data);
+    RC_CHECK_TRUE(c == buf);
     RC_CHECK(rc_str_from_cstr(c), ==, RC_STR("hello"));
 }
 
 
-RC_TEST(str, as_cstr_fast_without_buffer)
+RC_TEST(str, as_cstr_empty)
 {
-    rc_str s = rc_str_drop_first(RC_STR("hello"), 2);
+    char buf[4] = {'x', 'x', 'x', 'x'};
 
-    RC_CHECK_TRUE(rc_str_as_cstr(s, NULL, 0) == s.data);
+    RC_CHECK(rc_str_from_cstr(rc_str_as_cstr(RC_STR(""), buf, sizeof buf)), ==, RC_STR(""));
 }
 
 
@@ -487,8 +487,8 @@ RC_TEST(str, as_cstr_one_byte_buffer)
 
 RC_TEST(str, as_cstr_no_buffer)
 {
-    // No fast path and nowhere to copy to
-    rc_str s = rc_str_first(RC_STR("hello world"), 5);
+    // Nowhere to copy to, even for a view already followed by a null
+    rc_str s = RC_STR("hello");
     char buf[4] = {0};
 
     RC_CHECK_TRUE(rc_str_as_cstr(s, NULL, 0) == NULL);

@@ -9,9 +9,10 @@
 //
 // It multiplies a column vector: m * v = cx * v.x + cy * v.y + cz * v.z + cw * v.w.
 //
-// Every projection maps to the one clip space we have: x right and y up in [-1, 1], and depth in
-// [0, 1] reversed, so the near plane is at 1 and the far plane at 0. View space is right-handed,
-// looking down -z. The graphics backends conform to this, not the other way round.
+// The projections map to WebGPU's clip space: x right and y up in [-1, 1], and depth in [0, 1].
+// Which end of depth is near is the projection's choice: the near plane is at 0, except in
+// rc_mat44f_make_perspective_reversed. View space is right-handed, looking down -z. The graphics
+// backends conform to this, not the other way round.
 
 #ifndef RC_MATH_MAT44F_H_
 #define RC_MATH_MAT44F_H_
@@ -80,12 +81,12 @@ static inline rc_mat44f rc_mat44f_make_translation(rc_vec3f trans)
 }
 
 // The orthographic projection of the box from left to right, bottom to top, and z_near to z_far
-// in front of the camera (view z from -z_near to -z_far). The near face lands on depth 1, and the
-// far face on depth 0.
+// in front of the camera (view z from -z_near to -z_far). The near face lands on depth 0 and the
+// far face on depth 1, for a depth compare of less and a clear of 1.
 rc_mat44f rc_mat44f_make_ortho(float left, float right, float top, float bottom, float z_near, float z_far);
 
 // The orthographic projection of a width by height rectangle of pixels, with the origin at the
-// top left and y down. Points at z = 0 land on the near plane (depth 1).
+// top left and y down. Points at z = 0 land on the near plane (depth 0).
 static inline rc_mat44f rc_mat44f_make_ortho_2d(float width, float height)
 {
     return rc_mat44f_make_ortho(0.0f, width, 0.0f, height, 0.0f, 1.0f);
@@ -93,13 +94,15 @@ static inline rc_mat44f rc_mat44f_make_ortho_2d(float width, float height)
 
 // The perspective projection of a camera looking down -z, with a vertical field of view of y_fov
 // and a width to height ratio of aspect, and its near and far planes z_near and z_far in front of
-// it. View z = -z_near lands on depth 1 and -z_far on depth 0, exactly, and clip w is -z.
+// it. View z = -z_near lands on depth 0 exactly and -z_far on depth 1, for a depth compare of less
+// and a clear of 1, and clip w is -z. z_far may be rc_inf_f32(), with no far plane at all.
 rc_mat44f rc_mat44f_make_perspective(float y_fov, float aspect, float z_near, float z_far);
 
-// rc_mat44f_make_perspective with the far plane at infinity: depth is z_near / -z, approaching 0
-// far away. The one to reach for in 3D: there is no far plane to tune, and reversed depth keeps
-// the precision.
-rc_mat44f rc_mat44f_make_perspective_inf(float y_fov, float aspect, float z_near);
+// rc_mat44f_make_perspective with depth reversed: z_near lands on depth 1 and z_far on 0, for a
+// depth compare of greater and a clear of 0. With a float depth buffer this keeps far more
+// precision in the distance, especially with z_far at rc_inf_f32(). Where clip depth is converted
+// (GL's runs from -1 to 1), most of that gain is lost, though it still works.
+rc_mat44f rc_mat44f_make_perspective_reversed(float y_fov, float aspect, float z_near, float z_far);
 
 // m in the top left, with the identity elsewhere.
 static inline rc_mat44f rc_mat44f_from_mat22f(rc_mat22f m)

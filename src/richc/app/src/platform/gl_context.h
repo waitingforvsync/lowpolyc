@@ -3,9 +3,9 @@
 // Private to richc_app: an OpenGL ES 3.0 context and the app window it draws to, for the GL
 // backend. Each platform implements it: EGL on X11, and WebGL2 on wasm.
 //
-// The backend holds the context in its device and the window in its surface, and passes them back
-// in. The fields are the platform's own handles, and {0} is none. Everything that can fail
-// reports why through rc_print_err.
+// The backend holds the context and the window for its one device, and passes them back in. The
+// fields are the platform's own handles, and {0} is none. Everything that can fail reports why
+// through rc_print_err.
 
 #ifndef RC_APP_PLATFORM_GL_CONTEXT_H_
 #define RC_APP_PLATFORM_GL_CONTEXT_H_

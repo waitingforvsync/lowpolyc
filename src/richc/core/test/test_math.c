@@ -311,7 +311,7 @@ RC_TEST(math, mul_overflows_i64)
 RC_TEST(math, deg_to_rad)
 {
     RC_CHECK(rc_deg_to_rad_f32(0.0f), ==, 0.0f);
-    RC_CHECK(rc_deg_to_rad_f32(180.0f), ~=, 3.14159265f);
+    RC_CHECK(rc_deg_to_rad_f32(180.0f), ~=, rc_pi_f32());
     RC_CHECK(rc_deg_to_rad_f32(-90.0f), ~=, -1.57079633f);
     RC_CHECK(rc_deg_to_rad_f64(0.0), ==, 0.0);
     RC_CHECK(rc_deg_to_rad_f64(180.0), ==, 3.141592653589793);
@@ -394,7 +394,7 @@ RC_TEST(math, bitcast)
 
 RC_TEST(math, sqrt_f32)
 {
-    float infinity = rc_bitcast_u32(0x7f800000u);
+    float infinity = rc_inf_f32();
 
     RC_CHECK(rc_sqrt_f32(0.0f), ==, 0.0f);
     RC_CHECK(rc_sqrt_f32(1.0f), ==, 1.0f);
@@ -416,7 +416,7 @@ RC_TEST(math, sqrt_f32)
 
 RC_TEST(math, sqrt_f64)
 {
-    double infinity = rc_bitcast_u64(0x7ff0000000000000ull);
+    double infinity = rc_inf_f64();
 
     RC_CHECK(rc_sqrt_f64(0.0), ==, 0.0);
     RC_CHECK(rc_sqrt_f64(4.0), ==, 2.0);
@@ -432,8 +432,8 @@ RC_TEST(math, sqrt_f64)
 
 RC_TEST(math, abs)
 {
-    float infinity_f32 = rc_bitcast_u32(0x7f800000u);
-    double infinity_f64 = rc_bitcast_u64(0x7ff0000000000000ull);
+    float infinity_f32 = rc_inf_f32();
+    double infinity_f64 = rc_inf_f64();
 
     RC_CHECK(rc_abs_f32(-1.5f), ==, 1.5f);
     RC_CHECK(rc_abs_f32(1.5f), ==, 1.5f);
@@ -448,7 +448,7 @@ RC_TEST(math, abs)
 
 RC_TEST(math, copysign)
 {
-    float infinity = rc_bitcast_u32(0x7f800000u);
+    float infinity = rc_inf_f32();
 
     RC_CHECK(rc_copysign_f32(1.5f, -2.0f), ==, -1.5f);
     RC_CHECK(rc_copysign_f32(-1.5f, 2.0f), ==, 1.5f);
@@ -546,8 +546,8 @@ RC_TEST(math, round_even)
 
 RC_TEST(math, rounding_infinity)
 {
-    float infinity_f32 = rc_bitcast_u32(0x7f800000u);
-    double infinity_f64 = rc_bitcast_u64(0x7ff0000000000000ull);
+    float infinity_f32 = rc_inf_f32();
+    double infinity_f64 = rc_inf_f64();
 
     RC_CHECK(rc_floor_f32(infinity_f32), ==, infinity_f32);
     RC_CHECK(rc_ceil_f32(-infinity_f32), ==, -infinity_f32);
@@ -572,8 +572,8 @@ RC_TEST(math, is_finite_f32)
     RC_CHECK_TRUE(rc_is_finite_f32(rc_bitcast_u32(0x00000001u)));
 
     // Infinities, then quiet and signalling NaNs
-    RC_CHECK_FALSE(rc_is_finite_f32(rc_bitcast_u32(0x7f800000u)));
-    RC_CHECK_FALSE(rc_is_finite_f32(rc_bitcast_u32(0xff800000u)));
+    RC_CHECK_FALSE(rc_is_finite_f32(rc_inf_f32()));
+    RC_CHECK_FALSE(rc_is_finite_f32(-rc_inf_f32()));
     RC_CHECK_FALSE(rc_is_finite_f32(rc_bitcast_u32(0x7fc00000u)));
     RC_CHECK_FALSE(rc_is_finite_f32(rc_bitcast_u32(0xffc00000u)));
     RC_CHECK_FALSE(rc_is_finite_f32(rc_bitcast_u32(0x7f800001u)));
@@ -588,10 +588,40 @@ RC_TEST(math, is_finite_f64)
     RC_CHECK_TRUE(rc_is_finite_f64(rc_bitcast_u64(0x7fefffffffffffffull)));
     RC_CHECK_TRUE(rc_is_finite_f64(rc_bitcast_u64(0xffefffffffffffffull)));
     RC_CHECK_TRUE(rc_is_finite_f64(rc_bitcast_u64(0x0000000000000001ull)));
-    RC_CHECK_FALSE(rc_is_finite_f64(rc_bitcast_u64(0x7ff0000000000000ull)));
-    RC_CHECK_FALSE(rc_is_finite_f64(rc_bitcast_u64(0xfff0000000000000ull)));
+    RC_CHECK_FALSE(rc_is_finite_f64(rc_inf_f64()));
+    RC_CHECK_FALSE(rc_is_finite_f64(-rc_inf_f64()));
     RC_CHECK_FALSE(rc_is_finite_f64(rc_bitcast_u64(0x7ff8000000000000ull)));
     RC_CHECK_FALSE(rc_is_finite_f64(rc_bitcast_u64(0x7ff0000000000001ull)));
+}
+
+
+RC_TEST(math, inf)
+{
+    // Exactly the infinities, with either sign
+    RC_CHECK(rc_bitcast_f32(rc_inf_f32()), ==, 0x7f800000u);
+    RC_CHECK(rc_bitcast_f32(-rc_inf_f32()), ==, 0xff800000u);
+    RC_CHECK(rc_bitcast_f64(rc_inf_f64()), ==, 0x7ff0000000000000ull);
+    RC_CHECK(rc_bitcast_f64(-rc_inf_f64()), ==, 0xfff0000000000000ull);
+
+    // Beyond every finite value, and unchanged by finite arithmetic
+    RC_CHECK_TRUE(rc_inf_f32() > rc_bitcast_u32(0x7f7fffffu));
+    RC_CHECK_TRUE(rc_inf_f32() + 1e38f == rc_inf_f32());
+    RC_CHECK_TRUE(1.0f / rc_inf_f32() == 0.0f);
+    RC_CHECK_TRUE(rc_inf_f64() > rc_bitcast_u64(0x7fefffffffffffffull));
+    RC_CHECK_TRUE(rc_inf_f64() + 1e308 == rc_inf_f64());
+    RC_CHECK_TRUE((double)rc_inf_f32() == rc_inf_f64());
+}
+
+
+RC_TEST(math, pi)
+{
+    // The nearest float and double to pi, 3.14159265358979323846...
+    RC_CHECK(rc_bitcast_f32(rc_pi_f32()), ==, 0x40490fdbu);
+    RC_CHECK(rc_bitcast_f64(rc_pi_f64()), ==, 0x400921fb54442d18ull);
+
+    // Half a turn
+    RC_CHECK(rc_cos_f64(rc_pi_f64()), ==, -1.0);
+    RC_CHECK(rc_cos_f32(rc_pi_f32()), ==, -1.0f);
 }
 
 
@@ -599,8 +629,8 @@ RC_TEST(math, is_finite_f64)
 
 RC_TEST(math, picking_float_types)
 {
-    float infinity_f32 = rc_bitcast_u32(0x7f800000u);
-    double infinity_f64 = rc_bitcast_u64(0x7ff0000000000000ull);
+    float infinity_f32 = rc_inf_f32();
+    double infinity_f64 = rc_inf_f64();
 
     // The root of 2 differs between the widths, so each must have come from the right one
     RC_CHECK(rc_sqrt(2.0f), ==, rc_sqrt_f32(2.0f));

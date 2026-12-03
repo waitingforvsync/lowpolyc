@@ -326,19 +326,7 @@ static const golden2_f64 atan2_golden_f64[] = {
 };
 
 
-// The infinities and a quiet NaN, built from their bits.
-static float infinity_f32(void)
-{
-    return rc_bitcast_u32(0x7f800000u);
-}
-
-
-static double infinity_f64(void)
-{
-    return rc_bitcast_u64(0x7ff0000000000000ull);
-}
-
-
+// Quiet NaNs, built from their bits.
 static float nan_f32(void)
 {
     return rc_bitcast_u32(0x7fc00000u);
@@ -407,13 +395,13 @@ RC_TEST(math_asin, special_values)
     // Beyond [-1, 1], however little, and NaN
     RC_CHECK_TRUE(is_nan_f32(rc_asin_f32(0x1.000002p0f)));
     RC_CHECK_TRUE(is_nan_f32(rc_asin_f32(-2.0f)));
-    RC_CHECK_TRUE(is_nan_f32(rc_asin_f32(infinity_f32())));
-    RC_CHECK_TRUE(is_nan_f32(rc_asin_f32(-infinity_f32())));
+    RC_CHECK_TRUE(is_nan_f32(rc_asin_f32(rc_inf_f32())));
+    RC_CHECK_TRUE(is_nan_f32(rc_asin_f32(-rc_inf_f32())));
     RC_CHECK_TRUE(is_nan_f32(rc_asin_f32(nan_f32())));
     RC_CHECK_TRUE(is_nan_f64(rc_asin_f64(0x1.0000000000001p0)));
     RC_CHECK_TRUE(is_nan_f64(rc_asin_f64(-1e300)));
-    RC_CHECK_TRUE(is_nan_f64(rc_asin_f64(infinity_f64())));
-    RC_CHECK_TRUE(is_nan_f64(rc_asin_f64(-infinity_f64())));
+    RC_CHECK_TRUE(is_nan_f64(rc_asin_f64(rc_inf_f64())));
+    RC_CHECK_TRUE(is_nan_f64(rc_asin_f64(-rc_inf_f64())));
     RC_CHECK_TRUE(is_nan_f64(rc_asin_f64(nan_f64())));
 }
 
@@ -474,13 +462,13 @@ RC_TEST(math_acos, special_values)
     // Beyond [-1, 1], however little, and NaN
     RC_CHECK_TRUE(is_nan_f32(rc_acos_f32(0x1.000002p0f)));
     RC_CHECK_TRUE(is_nan_f32(rc_acos_f32(-0x1.000002p0f)));
-    RC_CHECK_TRUE(is_nan_f32(rc_acos_f32(infinity_f32())));
-    RC_CHECK_TRUE(is_nan_f32(rc_acos_f32(-infinity_f32())));
+    RC_CHECK_TRUE(is_nan_f32(rc_acos_f32(rc_inf_f32())));
+    RC_CHECK_TRUE(is_nan_f32(rc_acos_f32(-rc_inf_f32())));
     RC_CHECK_TRUE(is_nan_f32(rc_acos_f32(nan_f32())));
     RC_CHECK_TRUE(is_nan_f64(rc_acos_f64(0x1.0000000000001p0)));
     RC_CHECK_TRUE(is_nan_f64(rc_acos_f64(-0x1.0000000000001p0)));
-    RC_CHECK_TRUE(is_nan_f64(rc_acos_f64(infinity_f64())));
-    RC_CHECK_TRUE(is_nan_f64(rc_acos_f64(-infinity_f64())));
+    RC_CHECK_TRUE(is_nan_f64(rc_acos_f64(rc_inf_f64())));
+    RC_CHECK_TRUE(is_nan_f64(rc_acos_f64(-rc_inf_f64())));
     RC_CHECK_TRUE(is_nan_f64(rc_acos_f64(nan_f64())));
 }
 
@@ -520,12 +508,12 @@ RC_TEST(math_atan, special_values)
 {
     RC_CHECK(rc_bitcast_f32(rc_atan_f32(0.0f)), ==, 0u);
     RC_CHECK(rc_bitcast_f32(rc_atan_f32(-0.0f)), ==, SIGN_F32);
-    RC_CHECK(rc_bitcast_f32(rc_atan_f32(infinity_f32())), ==, PI_2_F32);
-    RC_CHECK(rc_bitcast_f32(rc_atan_f32(-infinity_f32())), ==, PI_2_F32 | SIGN_F32);
+    RC_CHECK(rc_bitcast_f32(rc_atan_f32(rc_inf_f32())), ==, PI_2_F32);
+    RC_CHECK(rc_bitcast_f32(rc_atan_f32(-rc_inf_f32())), ==, PI_2_F32 | SIGN_F32);
     RC_CHECK(rc_bitcast_f64(rc_atan_f64(0.0)), ==, 0u);
     RC_CHECK(rc_bitcast_f64(rc_atan_f64(-0.0)), ==, SIGN_F64);
-    RC_CHECK(rc_bitcast_f64(rc_atan_f64(infinity_f64())), ==, PI_2_F64);
-    RC_CHECK(rc_bitcast_f64(rc_atan_f64(-infinity_f64())), ==, PI_2_F64 | SIGN_F64);
+    RC_CHECK(rc_bitcast_f64(rc_atan_f64(rc_inf_f64())), ==, PI_2_F64);
+    RC_CHECK(rc_bitcast_f64(rc_atan_f64(-rc_inf_f64())), ==, PI_2_F64 | SIGN_F64);
     RC_CHECK_TRUE(is_nan_f32(rc_atan_f32(nan_f32())));
     RC_CHECK_TRUE(is_nan_f64(rc_atan_f64(nan_f64())));
 
@@ -605,16 +593,16 @@ RC_TEST(math_atan2, zero_y)
     // (+-0, x < 0) is +-pi, (+-0, x > 0) is +-0, however small or large x
     check_atan2_f32(0.0f, -1.0f, PI_F32);
     check_atan2_f32(0.0f, -0x1p-149f, PI_F32);
-    check_atan2_f32(0.0f, -infinity_f32(), PI_F32);
+    check_atan2_f32(0.0f, -rc_inf_f32(), PI_F32);
     check_atan2_f32(0.0f, 1.0f, 0u);
     check_atan2_f32(0.0f, 0x1p-149f, 0u);
-    check_atan2_f32(0.0f, infinity_f32(), 0u);
+    check_atan2_f32(0.0f, rc_inf_f32(), 0u);
     check_atan2_f64(0.0, -1.0, PI_F64);
     check_atan2_f64(0.0, -0x1p-1074, PI_F64);
-    check_atan2_f64(0.0, -infinity_f64(), PI_F64);
+    check_atan2_f64(0.0, -rc_inf_f64(), PI_F64);
     check_atan2_f64(0.0, 1.0, 0u);
     check_atan2_f64(0.0, 0x1p-1074, 0u);
-    check_atan2_f64(0.0, infinity_f64(), 0u);
+    check_atan2_f64(0.0, rc_inf_f64(), 0u);
 }
 
 
@@ -635,43 +623,43 @@ RC_TEST(math_atan2, zero_x)
 RC_TEST(math_atan2, infinite_x)
 {
     // (+-y, -inf) is +-pi and (+-y, +inf) is +-0, for finite y > 0
-    check_atan2_f32(1.0f, -infinity_f32(), PI_F32);
-    check_atan2_f32(0x1.fffffep127f, -infinity_f32(), PI_F32);
-    check_atan2_f32(0x1p-149f, -infinity_f32(), PI_F32);
-    check_atan2_f32(1.0f, infinity_f32(), 0u);
-    check_atan2_f32(0x1.fffffep127f, infinity_f32(), 0u);
-    check_atan2_f64(1.0, -infinity_f64(), PI_F64);
-    check_atan2_f64(0x1.fffffffffffffp1023, -infinity_f64(), PI_F64);
-    check_atan2_f64(0x1p-1074, -infinity_f64(), PI_F64);
-    check_atan2_f64(1.0, infinity_f64(), 0u);
-    check_atan2_f64(0x1.fffffffffffffp1023, infinity_f64(), 0u);
+    check_atan2_f32(1.0f, -rc_inf_f32(), PI_F32);
+    check_atan2_f32(0x1.fffffep127f, -rc_inf_f32(), PI_F32);
+    check_atan2_f32(0x1p-149f, -rc_inf_f32(), PI_F32);
+    check_atan2_f32(1.0f, rc_inf_f32(), 0u);
+    check_atan2_f32(0x1.fffffep127f, rc_inf_f32(), 0u);
+    check_atan2_f64(1.0, -rc_inf_f64(), PI_F64);
+    check_atan2_f64(0x1.fffffffffffffp1023, -rc_inf_f64(), PI_F64);
+    check_atan2_f64(0x1p-1074, -rc_inf_f64(), PI_F64);
+    check_atan2_f64(1.0, rc_inf_f64(), 0u);
+    check_atan2_f64(0x1.fffffffffffffp1023, rc_inf_f64(), 0u);
 }
 
 
 RC_TEST(math_atan2, infinite_y)
 {
     // (+-inf, finite x) is +-pi/2
-    check_atan2_f32(infinity_f32(), 1.0f, PI_2_F32);
-    check_atan2_f32(infinity_f32(), -1.0f, PI_2_F32);
-    check_atan2_f32(infinity_f32(), 0.0f, PI_2_F32);
-    check_atan2_f32(infinity_f32(), -0x1.fffffep127f, PI_2_F32);
-    check_atan2_f64(infinity_f64(), 1.0, PI_2_F64);
-    check_atan2_f64(infinity_f64(), -1.0, PI_2_F64);
-    check_atan2_f64(infinity_f64(), -0.0, PI_2_F64);
-    check_atan2_f64(infinity_f64(), 0x1.fffffffffffffp1023, PI_2_F64);
+    check_atan2_f32(rc_inf_f32(), 1.0f, PI_2_F32);
+    check_atan2_f32(rc_inf_f32(), -1.0f, PI_2_F32);
+    check_atan2_f32(rc_inf_f32(), 0.0f, PI_2_F32);
+    check_atan2_f32(rc_inf_f32(), -0x1.fffffep127f, PI_2_F32);
+    check_atan2_f64(rc_inf_f64(), 1.0, PI_2_F64);
+    check_atan2_f64(rc_inf_f64(), -1.0, PI_2_F64);
+    check_atan2_f64(rc_inf_f64(), -0.0, PI_2_F64);
+    check_atan2_f64(rc_inf_f64(), 0x1.fffffffffffffp1023, PI_2_F64);
 
     // (+-inf, -inf) is +-3pi/4 and (+-inf, +inf) is +-pi/4
-    check_atan2_f32(infinity_f32(), -infinity_f32(), PI_3_4_F32);
-    check_atan2_f32(infinity_f32(), infinity_f32(), PI_4_F32);
-    check_atan2_f64(infinity_f64(), -infinity_f64(), PI_3_4_F64);
-    check_atan2_f64(infinity_f64(), infinity_f64(), PI_4_F64);
+    check_atan2_f32(rc_inf_f32(), -rc_inf_f32(), PI_3_4_F32);
+    check_atan2_f32(rc_inf_f32(), rc_inf_f32(), PI_4_F32);
+    check_atan2_f64(rc_inf_f64(), -rc_inf_f64(), PI_3_4_F64);
+    check_atan2_f64(rc_inf_f64(), rc_inf_f64(), PI_4_F64);
 }
 
 
 RC_TEST(math_atan2, nan)
 {
-    float values_f32[] = {0.0f, -0.0f, 1.0f, -1.0f, infinity_f32(), -infinity_f32(), nan_f32()};
-    double values_f64[] = {0.0, -0.0, 1.0, -1.0, infinity_f64(), -infinity_f64(), nan_f64()};
+    float values_f32[] = {0.0f, -0.0f, 1.0f, -1.0f, rc_inf_f32(), -rc_inf_f32(), nan_f32()};
+    double values_f64[] = {0.0, -0.0, 1.0, -1.0, rc_inf_f64(), -rc_inf_f64(), nan_f64()};
 
     for (uint32_t i = 0; i < RC_COUNT(values_f32); i++) {
         RC_CHECK_TRUE(is_nan_f32(rc_atan2_f32(nan_f32(), values_f32[i])));
@@ -751,8 +739,8 @@ RC_TEST(math_atan2, subnormal_ratios)
 
 RC_TEST(math_atan2, odd_in_y)
 {
-    float values_f32[] = {0.0f, 0x1p-149f, 1e-20f, 0.3f, 1.0f, 2.5f, 1e20f, 0x1.fffffep127f, infinity_f32()};
-    double values_f64[] = {0.0, 0x1p-1074, 1e-200, 0.3, 1.0, 2.5, 1e200, 0x1.fffffffffffffp1023, infinity_f64()};
+    float values_f32[] = {0.0f, 0x1p-149f, 1e-20f, 0.3f, 1.0f, 2.5f, 1e20f, 0x1.fffffep127f, rc_inf_f32()};
+    double values_f64[] = {0.0, 0x1p-1074, 1e-200, 0.3, 1.0, 2.5, 1e200, 0x1.fffffffffffffp1023, rc_inf_f64()};
 
     // Every pair, with x of both signs, zeros and infinities included
     for (uint32_t i = 0; i < RC_COUNT(values_f32); i++) {

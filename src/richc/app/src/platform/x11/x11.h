@@ -7,7 +7,7 @@
 
 #include <X11/Xlib.h>
 
-#include "richc/macros.h"
+#include "richc/math/vec2i.h"
 
 enum {
     // X keycodes run from 8 to 255
@@ -19,6 +19,9 @@ typedef struct rc_x11_window {
     Window window;
     Atom wm_delete_window;
     bool close_requested;
+
+    // The window's size in pixels: as made, then as each ConfigureNotify gives it
+    rc_vec2i size;
 
     // Whether the window is on screen. Presenting an unmapped window may not wait for the display,
     // so the loop draws nothing until it is mapped.

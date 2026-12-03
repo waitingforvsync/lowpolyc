@@ -3,6 +3,9 @@
 // richc_app on a web page: the canvas, the frame loop and key input, for a module whose
 // rc_app_run has already run (it returns at once on wasm). The functions the C side imports are
 // supplied from the module richc.
+//
+// The C side decides when frames are due, and asks for each with app_schedule_frame: at the next
+// animation frame, after a timer, or not until an event. So an idle app costs nothing.
 
 // Scancodes (richc/app/keys.h, USB HID usages) by KeyboardEvent.code, which names a key's
 // position whatever the layout, as scancodes do. The X11 platform has the same table by evdev code.
@@ -207,50 +210,116 @@ function listenToKeys(exports, currentLayoutMap) {
     });
 }
 
-// Call the module's frame function on every animation frame.
-function runFrames(rc_wasm_frame) {
-    const frame = () => {
-        rc_wasm_frame();
-        requestAnimationFrame(frame);
+// The frames the module asks for: schedule(delay) calls frame at the first animation frame at
+// least delay nanoseconds away, instead of any asked for before, or at none if delay is infinite.
+function frameScheduler() {
+    let frame = null;
+    let animationFrame = null;
+    let timer = null;
+
+    const cancel = () => {
+        if (animationFrame !== null) {
+            cancelAnimationFrame(animationFrame);
+            animationFrame = null;
+        }
+
+        if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+        }
     };
 
-    requestAnimationFrame(frame);
+    const requestFrame = () => {
+        animationFrame = requestAnimationFrame(() => {
+            animationFrame = null;
+            frame();
+        });
+    };
+
+    return {
+        // Give it the function to call, before anything is scheduled.
+        bind(callback) {
+            frame = callback;
+        },
+
+        schedule(delay) {
+            // Already coming at the next animation frame
+            if (delay <= 0 && animationFrame !== null) {
+                return;
+            }
+
+            cancel();
+            if (delay === Infinity) {
+                return;
+            }
+
+            if (delay <= 0) {
+                requestFrame();
+                return;
+            }
+
+            // Timers take whole milliseconds, up to 2^31 - 1 of them
+            timer = setTimeout(() => {
+                timer = null;
+                requestFrame();
+            }, Math.min(Math.ceil(delay / 1e6), 0x7fffffff));
+        },
+    };
 }
 
 // The app on canvas. Call bind with the instance before the module runs, and run once it has.
 export function createApp(canvas) {
     let memory = null;
     const decoder = new TextDecoder();
+    const frames = frameScheduler();
 
     // From a copy, as some browsers will not decode shared memory, which a threaded module's is
     const text = (data, len) => decoder.decode(new Uint8Array(memory.buffer, data >>> 0, len >>> 0).slice());
+
+    // Draw in device pixels, filling the canvas's size on the page
+    function fit() {
+        const width = Math.max(1, Math.round(canvas.clientWidth * devicePixelRatio));
+        const height = Math.max(1, Math.round(canvas.clientHeight * devicePixelRatio));
+        const changed = width !== canvas.width || height !== canvas.height;
+
+        // Setting the size clears the canvas, even to the same size
+        if (changed) {
+            canvas.width = width;
+            canvas.height = height;
+        }
+
+        return changed;
+    }
+
+    // The canvas is sized before the module starts, so its init sees the size it will draw at
+    fit();
 
     const imports = {
         app_set_title: (data, len) => {
             document.title = text(data, len);
         },
+        app_schedule_frame: (delay) => frames.schedule(delay),
+        app_canvas_width: () => canvas.width,
+        app_canvas_height: () => canvas.height,
     };
-
-    // Draw in device pixels, filling the canvas's size on the page
-    function fit() {
-        canvas.width = Math.max(1, Math.round(canvas.clientWidth * devicePixelRatio));
-        canvas.height = Math.max(1, Math.round(canvas.clientHeight * devicePixelRatio));
-    }
 
     return {
         imports,
 
-        // Give the imports the instance's memory, which pointers index.
+        // Give the imports the instance's memory, which pointers index, and its frame function.
         bind(instance) {
             memory = instance.exports.memory;
+            frames.bind(instance.exports.rc_wasm_frame);
         },
 
-        // Start the frames and key events.
+        // Start following the canvas's size and the keyboard.
         run(instance) {
-            fit();
-            new ResizeObserver(fit).observe(canvas);
+            new ResizeObserver(() => {
+                if (fit()) {
+                    instance.exports.rc_wasm_resize();
+                }
+            }).observe(canvas);
             listenToKeys(instance.exports, watchLayoutMap());
-            runFrames(instance.exports.rc_wasm_frame);
         },
     };
 }

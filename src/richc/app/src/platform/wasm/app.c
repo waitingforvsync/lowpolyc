@@ -1,60 +1,125 @@
 // app.c
 //
-// wasm32: the app on a web page. The page's script (app.js) owns the canvas and the loop:
-// rc_app_run sets the app up and returns, then the script calls rc_wasm_frame on each animation
-// frame, and rc_wasm_key and rc_wasm_char for keyboard input.
+// wasm32: the app on a web page. The page's script (app.js) owns the canvas and the browser's
+// loop: rc_app_run sets the app up and returns, then the script calls rc_wasm_frame on the
+// animation frames we ask for, rc_wasm_key and rc_wasm_char for keyboard input, and
+// rc_wasm_resize when the canvas changes size.
 
 #include "richc/app/app.h"
 
+#include "gfx/present.h"
 #include "keys.h"
+#include "loop.h"
+#include "richc/math/math.h"
+#include "richc/time.h"
 
 // Set the page's title from UTF-8 text.
 __attribute__((import_module("richc"), import_name("app_set_title")))
 void rc_wasm_set_title_(const char *data, uint32_t len);
 
-// The app, copied from rc_app_run's desc, which need only last as long as the call.
-static rc_app_desc rc_wasm_app;
+// Call rc_wasm_frame at the first animation frame at least delay nanoseconds from now, instead of
+// any frame asked for before: 0 for the next one, or infinity for none.
+__attribute__((import_module("richc"), import_name("app_schedule_frame")))
+void rc_wasm_schedule_frame_(double delay);
+
+// The canvas's size in device pixels.
+__attribute__((import_module("richc"), import_name("app_canvas_width")))
+uint32_t rc_wasm_canvas_width_(void);
+
+__attribute__((import_module("richc"), import_name("app_canvas_height")))
+uint32_t rc_wasm_canvas_height_(void);
+
+// The app's loop, which outlives rc_app_run.
+static rc_app_loop rc_wasm_loop;
 
 // Whether rc_app_run has run, so the page's calls have an app to go to.
 static bool rc_wasm_running;
 
 
+// Ask the page for the next frame the loop wants, or for none.
+static void rc_wasm_schedule(void)
+{
+    uint64_t wait = rc_app_loop_wait(&rc_wasm_loop, rc_time_now_ns());
+
+    rc_wasm_schedule_frame_(wait == RC_APP_UNTIL_EVENT ? rc_inf_f64() : (double)wait);
+}
+
+
 int32_t rc_app_run(const rc_app_desc *desc)
 {
-    RC_ASSERT(desc);
-    rc_wasm_app = *desc;
+    rc_wasm_loop = rc_app_loop_make(desc);
     rc_wasm_running = true;
     if (!rc_str_is_empty(desc->title)) {
         rc_wasm_set_title_(desc->title.data, desc->title.len);
     }
 
-    if (desc->init) {
-        desc->init(desc->user);
-    }
-
+    rc_app_loop_init(&rc_wasm_loop);
+    rc_wasm_schedule();
     return 0;
+}
+
+
+rc_vec2i rc_app_size(void)
+{
+    return rc_vec2i_make((int32_t)rc_wasm_canvas_width_(), (int32_t)rc_wasm_canvas_height_());
+}
+
+
+void rc_app_quit(int32_t status)
+{
+    RC_ASSERT(rc_wasm_running);
+    rc_app_loop_quit(&rc_wasm_loop, status);
+    rc_wasm_schedule();
 }
 
 
 // ---- called by the page ----
 
-// One displayed frame. The browser presents when the animation frame callback returns.
+// An animation frame we asked for. If it came early (a timer's rounding), it asks again.
 __attribute__((export_name("rc_wasm_frame")))
 void rc_wasm_frame(void);
 
 void rc_wasm_frame(void)
 {
-    if (rc_wasm_running && rc_wasm_app.frame) {
-        rc_wasm_app.frame(rc_wasm_app.user);
+    if (!rc_wasm_running) {
+        return;
+    }
+
+    uint64_t now = rc_time_now_ns();
+
+    // The browser presents the canvas when the animation frame callback returns
+    if (rc_app_loop_wait(&rc_wasm_loop, now) == 0) {
+        rc_app_loop_frame(&rc_wasm_loop, now);
+
+        // Animation frames pace the loop, so whether anything was shown doesn't matter here
+        (void)rc_gfx_present();
+    }
+
+    rc_wasm_schedule();
+}
+
+
+// The canvas changed size, which cleared it. app.js calls this from a ResizeObserver, whose
+// callbacks run after the animation frame callbacks but before the page is painted, so drawing now
+// shows the new size at once rather than a blank canvas for a frame.
+__attribute__((export_name("rc_wasm_resize")))
+void rc_wasm_resize(void);
+
+void rc_wasm_resize(void)
+{
+    if (rc_wasm_running) {
+        rc_app_loop_redraw(&rc_wasm_loop);
+        rc_wasm_frame();
     }
 }
 
 
-// Pass event to the app's event callback, if it has one.
+// Pass event to the app, and draw again.
 static void rc_wasm_send(rc_app_event event)
 {
-    if (rc_wasm_running && rc_wasm_app.event) {
-        rc_wasm_app.event(rc_wasm_app.user, &event);
+    if (rc_wasm_running) {
+        rc_app_loop_event(&rc_wasm_loop, &event);
+        rc_wasm_schedule();
     }
 }
 

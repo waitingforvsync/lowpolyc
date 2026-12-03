@@ -201,7 +201,7 @@ static uint32_t pow_bits(float x, float y)
 
 RC_TEST(math_exp_f32, special_values)
 {
-    float infinity = rc_bitcast_u32(0x7f800000u);
+    float infinity = rc_inf_f32();
     float nan = rc_bitcast_u32(0x7fc00000u);
 
     RC_CHECK(exp_bits(0.0f), ==, 0x3f800000u);
@@ -274,7 +274,7 @@ RC_TEST(math_exp_f32, golden)
 
 RC_TEST(math_log_f32, special_values)
 {
-    float infinity = rc_bitcast_u32(0x7f800000u);
+    float infinity = rc_inf_f32();
     float nan = rc_bitcast_u32(0x7fc00000u);
 
     RC_CHECK(log_bits(0.0f), ==, 0xff800000u);
@@ -319,7 +319,7 @@ RC_TEST(math_log_f32, golden)
 
 RC_TEST(math_log2_f32, special_values)
 {
-    float infinity = rc_bitcast_u32(0x7f800000u);
+    float infinity = rc_inf_f32();
     float nan = rc_bitcast_u32(0x7fc00000u);
 
     RC_CHECK(log2_bits(0.0f), ==, 0xff800000u);
@@ -373,7 +373,7 @@ RC_TEST(math_log2_f32, golden)
 
 RC_TEST(math_pow_f32, y_zero_gives_1)
 {
-    float infinity = rc_bitcast_u32(0x7f800000u);
+    float infinity = rc_inf_f32();
     float nan = rc_bitcast_u32(0x7fc00000u);
     float smallest = rc_bitcast_u32(0x00000001u);
     float largest = rc_bitcast_u32(0x7f7fffffu);
@@ -388,7 +388,7 @@ RC_TEST(math_pow_f32, y_zero_gives_1)
 
 RC_TEST(math_pow_f32, x_one_gives_1)
 {
-    float infinity = rc_bitcast_u32(0x7f800000u);
+    float infinity = rc_inf_f32();
     float nan = rc_bitcast_u32(0x7fc00000u);
     float ys[] = {0.0f, -0.0f, 2.0f, -2.0f, 0.5f, rc_bitcast_u32(0x00000001u), rc_bitcast_u32(0x7f7fffffu), infinity, -infinity, nan};
 
@@ -403,7 +403,7 @@ RC_TEST(math_pow_f32, x_one_gives_1)
 
 RC_TEST(math_pow_f32, zero_x)
 {
-    float infinity = rc_bitcast_u32(0x7f800000u);
+    float infinity = rc_inf_f32();
     float negative_odd[] = {-1.0f, -3.0f, -16777215.0f};
     float negative_other[] = {-2.0f, -0.5f, -1.5f, -16777216.0f, rc_bitcast_u32(0xff7fffffu), rc_bitcast_u32(0x80000001u)};
     float positive_odd[] = {1.0f, 3.0f, 16777215.0f};
@@ -440,7 +440,7 @@ RC_TEST(math_pow_f32, zero_x)
 
 RC_TEST(math_pow_f32, infinite_y)
 {
-    float infinity = rc_bitcast_u32(0x7f800000u);
+    float infinity = rc_inf_f32();
     float below_1[] = {0.5f, -0.5f, rc_bitcast_u32(0x3f7fffffu), rc_bitcast_u32(0xbf7fffffu), rc_bitcast_u32(0x00000001u)};
     float largest = rc_bitcast_u32(0x7f7fffffu);
     float above_1[] = {2.0f, -2.0f, rc_bitcast_u32(0x3f800001u), rc_bitcast_u32(0xbf800001u), largest, -largest, infinity, -infinity};
@@ -459,7 +459,7 @@ RC_TEST(math_pow_f32, infinite_y)
 
 RC_TEST(math_pow_f32, infinite_x)
 {
-    float infinity = rc_bitcast_u32(0x7f800000u);
+    float infinity = rc_inf_f32();
     float negative_odd[] = {-1.0f, -3.0f, -16777215.0f};
     float negative_other[] = {-2.0f, -0.5f, -16777216.0f, rc_bitcast_u32(0xff7fffffu), rc_bitcast_u32(0x80000001u)};
     float positive_odd[] = {1.0f, 3.0f, 16777215.0f};
@@ -490,7 +490,7 @@ RC_TEST(math_pow_f32, infinite_x)
 
 RC_TEST(math_pow_f32, nan)
 {
-    float infinity = rc_bitcast_u32(0x7f800000u);
+    float infinity = rc_inf_f32();
     float nan = rc_bitcast_u32(0x7fc00000u);
     float others[] = {0.0f, -0.0f, -1.0f, 2.0f, -2.0f, 0.5f, rc_bitcast_u32(0x00000001u), infinity, -infinity, nan};
 

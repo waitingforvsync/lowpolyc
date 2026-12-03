@@ -178,7 +178,7 @@ static uint64_t bits(double x)
 // +infinity, which C17 has no literal for without <math.h>.
 static double infinity(void)
 {
-    return rc_bitcast_u64(0x7ff0000000000000ull);
+    return rc_inf_f64();
 }
 
 

@@ -167,13 +167,26 @@ RC_TEST_STEP(mstr, is_empty, fix)
 }
 
 
-RC_TEST_STEP(mstr, view_is_cstr, fix)
+RC_TEST_STEP(mstr, as_cstr, fix)
 {
-    // The terminator means the view never needs copying
+    // The terminator means the text is a C string as it is
     rc_mstr s = rc_mstr_from_cstr("abc", 0, &fix->a);
 
     rc_mstr_append(&s, RC_STR("def"), &fix->a);
-    RC_CHECK_TRUE(rc_str_as_cstr(s.view, NULL, 0) == s.data);
+    RC_CHECK_TRUE(rc_mstr_as_cstr(&s) == s.data);
+    RC_CHECK(rc_str_from_cstr(rc_mstr_as_cstr(&s)), ==, RC_STR("abcdef"));
+}
+
+
+RC_TEST_STEP(mstr, as_cstr_empty, fix)
+{
+    // A valid string with no text is still terminated
+    rc_mstr s = rc_mstr_make(8, &fix->a);
+
+    RC_CHECK(rc_str_from_cstr(rc_mstr_as_cstr(&s)), ==, RC_STR(""));
+    rc_mstr_append(&s, RC_STR("abc"), &fix->a);
+    rc_mstr_reset(&s);
+    RC_CHECK(rc_str_from_cstr(rc_mstr_as_cstr(&s)), ==, RC_STR(""));
 }
 
 
@@ -603,7 +616,7 @@ RC_TEST_STEP(mstr, append_f64_fixed, fix)
 RC_TEST_STEP(mstr, append_f64_special, fix)
 {
     rc_float_format g = {0};
-    double inf = rc_bitcast_u64(0x7ff0000000000000ull);
+    double inf = rc_inf_f64();
 
     RC_CHECK(float_text(inf, g, &fix->a), ==, RC_STR("inf"));
     RC_CHECK(float_text(-inf, (rc_float_format) {.fixed = true}, &fix->a), ==, RC_STR("-inf"));

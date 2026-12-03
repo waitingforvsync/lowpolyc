@@ -10,21 +10,27 @@
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 #include <locale.h>
+#include <poll.h>
 
+#include "gfx/present.h"
 #include "keys.h"
+#include "loop.h"
 #include "platform/x11/x11.h"
+#include "richc/gfx/gfx.h"
 #include "richc/print.h"
+#include "richc/time.h"
 
 enum {
     RC_X11_DEFAULT_WIDTH = 1280,
     RC_X11_DEFAULT_HEIGHT = 720,
 
     // The events we ask the window for. The input method may want more of its own.
-    RC_X11_EVENT_MASK = KeyPressMask | KeyReleaseMask | FocusChangeMask | StructureNotifyMask
+    RC_X11_EVENT_MASK = KeyPressMask | KeyReleaseMask | FocusChangeMask | StructureNotifyMask | ExposureMask
 };
 
-// The open window, while rc_app_run is running.
+// The open window and its loop, while rc_app_run is running.
 static const rc_x11_window *rc_x11_open_window;
+static rc_app_loop *rc_x11_loop;
 
 
 // Every current X server (Xorg with evdev or libinput, and XWayland) numbers keys by their Linux
@@ -479,12 +485,10 @@ static uint8_t rc_x11_modifiers_after(const rc_x11_window *w, const XKeyEvent *x
 }
 
 
-// Pass event to the app's event callback, if it has one.
-static void rc_x11_send(const rc_app_desc *desc, rc_app_event event)
+// Pass event to the app.
+static void rc_x11_send(rc_app_loop *loop, rc_app_event event)
 {
-    if (desc->event) {
-        desc->event(desc->user, &event);
-    }
+    rc_app_loop_event(loop, &event);
 }
 
 
@@ -514,6 +518,7 @@ static void rc_x11_create_window(rc_x11_window *w, const rc_app_desc *desc)
 
     w->window = XCreateWindow(w->display, RootWindow(w->display, screen), 0, 0, width, height, 0, CopyFromParent,
                               InputOutput, CopyFromParent, CWBackPixel | CWEventMask, &attributes);
+    w->size = rc_vec2i_make((int32_t)width, (int32_t)height);
     if (!rc_str_is_empty(desc->title)) {
         rc_x11_set_title(w, desc->title);
     }
@@ -648,7 +653,7 @@ static rc_x11_char rc_x11_typed_char(const rc_x11_typed *typed, uint32_t i, bool
 
 
 // Send a char event for each character of a lookup's text: compose can type more than one at once.
-static void rc_x11_send_text(const rc_x11_typed *typed, bool utf8, uint8_t modifiers, const rc_app_desc *desc)
+static void rc_x11_send_text(const rc_x11_typed *typed, bool utf8, uint8_t modifiers, rc_app_loop *loop)
 {
     uint32_t i = 0;
 
@@ -656,7 +661,7 @@ static void rc_x11_send_text(const rc_x11_typed *typed, bool utf8, uint8_t modif
         rc_x11_char c = rc_x11_typed_char(typed, i, utf8);
 
         if (rc_app_is_text(c.codepoint)) {
-            rc_x11_send(desc, (rc_app_event) {.type = RC_APP_EVENT_TYPE_CHAR, .modifiers = modifiers, .codepoint = c.codepoint});
+            rc_x11_send(loop, (rc_app_event) {.type = RC_APP_EVENT_TYPE_CHAR, .modifiers = modifiers, .codepoint = c.codepoint});
         }
 
         i += c.size;
@@ -666,13 +671,13 @@ static void rc_x11_send_text(const rc_x11_typed *typed, bool utf8, uint8_t modif
 
 // Send the char events a key press types: an editing key, or text. Text with ctrl or super held is
 // a hotkey, not typing, so gives none.
-static void rc_x11_send_typing(rc_x11_window *w, XKeyEvent *xkey, uint8_t modifiers, const rc_app_desc *desc)
+static void rc_x11_send_typing(rc_x11_window *w, XKeyEvent *xkey, uint8_t modifiers, rc_app_loop *loop)
 {
     rc_x11_typed typed = w->ic ? rc_x11_lookup_utf8(w->ic, xkey) : rc_x11_lookup_latin1(xkey);
     uint32_t editing_key = rc_x11_typed_editing_key(&typed);
 
     if (editing_key != 0) {
-        rc_x11_send(desc, (rc_app_event) {.type = RC_APP_EVENT_TYPE_CHAR, .modifiers = modifiers, .codepoint = editing_key});
+        rc_x11_send(loop, (rc_app_event) {.type = RC_APP_EVENT_TYPE_CHAR, .modifiers = modifiers, .codepoint = editing_key});
         return;
     }
 
@@ -684,15 +689,15 @@ static void rc_x11_send_typing(rc_x11_window *w, XKeyEvent *xkey, uint8_t modifi
         return;
     }
 
-    rc_x11_send_text(&typed, w->ic != NULL, modifiers, desc);
+    rc_x11_send_text(&typed, w->ic != NULL, modifiers, loop);
 }
 
 
 // Send a key event for xkey.
-static void rc_x11_send_key(rc_x11_window *w, const XKeyEvent *xkey, uint8_t type, uint8_t modifiers, const rc_app_desc *desc)
+static void rc_x11_send_key(rc_x11_window *w, const XKeyEvent *xkey, uint8_t type, uint8_t modifiers, rc_app_loop *loop)
 {
     w->modifiers = modifiers;
-    rc_x11_send(desc, (rc_app_event) {
+    rc_x11_send(loop, (rc_app_event) {
         .type = type,
         .modifiers = modifiers,
         .scancode = (uint16_t)rc_x11_scancode(xkey->keycode),
@@ -704,7 +709,7 @@ static void rc_x11_send_key(rc_x11_window *w, const XKeyEvent *xkey, uint8_t typ
 // A key press: a key down if the key was up and a key repeat if it was already down, then what it
 // types. filtered says the input method kept the press for itself (a dead key, say), so it types
 // nothing yet.
-static void rc_x11_handle_key_press(rc_x11_window *w, XKeyEvent *xkey, bool filtered, const rc_app_desc *desc)
+static void rc_x11_handle_key_press(rc_x11_window *w, XKeyEvent *xkey, bool filtered, rc_app_loop *loop)
 {
     uint32_t keycode = xkey->keycode;
     bool repeat = keycode < RC_X11_KEYCODES && w->key_down[keycode];
@@ -714,9 +719,9 @@ static void rc_x11_handle_key_press(rc_x11_window *w, XKeyEvent *xkey, bool filt
         w->key_down[keycode] = true;
     }
 
-    rc_x11_send_key(w, xkey, repeat ? RC_APP_EVENT_TYPE_KEY_REPEAT : RC_APP_EVENT_TYPE_KEY_DOWN, modifiers, desc);
+    rc_x11_send_key(w, xkey, repeat ? RC_APP_EVENT_TYPE_KEY_REPEAT : RC_APP_EVENT_TYPE_KEY_DOWN, modifiers, loop);
     if (!filtered) {
-        rc_x11_send_typing(w, xkey, modifiers, desc);
+        rc_x11_send_typing(w, xkey, modifiers, loop);
     }
 }
 
@@ -741,7 +746,7 @@ static bool rc_x11_release_is_repeat(const rc_x11_window *w, const XKeyEvent *xk
 
 
 // A key release: a key up if the key was down.
-static void rc_x11_handle_key_release(rc_x11_window *w, const XKeyEvent *xkey, const rc_app_desc *desc)
+static void rc_x11_handle_key_release(rc_x11_window *w, const XKeyEvent *xkey, rc_app_loop *loop)
 {
     uint32_t keycode = xkey->keycode;
 
@@ -752,25 +757,25 @@ static void rc_x11_handle_key_release(rc_x11_window *w, const XKeyEvent *xkey, c
 
     if (keycode < RC_X11_KEYCODES && w->key_down[keycode]) {
         w->key_down[keycode] = false;
-        rc_x11_send_key(w, xkey, RC_APP_EVENT_TYPE_KEY_UP, rc_x11_modifiers_after(w, xkey, false), desc);
+        rc_x11_send_key(w, xkey, RC_APP_EVENT_TYPE_KEY_UP, rc_x11_modifiers_after(w, xkey, false), loop);
     }
 }
 
 
 // Send the key up of a key already marked up, which we will not see released. With no X event to
 // read the state from, the locks stay as they were, and the held modifiers are the keys still down.
-static void rc_x11_send_lost_key_up(rc_x11_window *w, uint32_t keycode, const rc_app_desc *desc)
+static void rc_x11_send_lost_key_up(rc_x11_window *w, uint32_t keycode, rc_app_loop *loop)
 {
     XKeyEvent xkey = {.display = w->display, .keycode = keycode, .state = 0};
     uint8_t locks = w->modifiers & (RC_MODIFIER_CAPS_LOCK | RC_MODIFIER_NUM_LOCK);
     uint8_t modifiers = (uint8_t)(locks | rc_x11_modifiers_held(w));
 
-    rc_x11_send_key(w, &xkey, RC_APP_EVENT_TYPE_KEY_UP, modifiers, desc);
+    rc_x11_send_key(w, &xkey, RC_APP_EVENT_TYPE_KEY_UP, modifiers, loop);
 }
 
 
 // Losing the keyboard: every key still down gets its key up, since we will not see it released.
-static void rc_x11_release_all_keys(rc_x11_window *w, const rc_app_desc *desc)
+static void rc_x11_release_all_keys(rc_x11_window *w, rc_app_loop *loop)
 {
     for (uint32_t keycode = 0; keycode < RC_X11_KEYCODES; keycode++) {
         if (!w->key_down[keycode]) {
@@ -778,29 +783,52 @@ static void rc_x11_release_all_keys(rc_x11_window *w, const rc_app_desc *desc)
         }
 
         w->key_down[keycode] = false;
-        rc_x11_send_lost_key_up(w, keycode, desc);
+        rc_x11_send_lost_key_up(w, keycode, loop);
+    }
+}
+
+
+// The window is now size: if that is new, it needs drawing again.
+static void rc_x11_resize(rc_x11_window *w, rc_vec2i size, rc_app_loop *loop)
+{
+    if (!rc_vec2i_is_equal(size, w->size)) {
+        w->size = size;
+        rc_app_loop_redraw(loop);
     }
 }
 
 
 // Handle an event. filtered says the input method kept it for itself.
-static void rc_x11_handle_event(rc_x11_window *w, XEvent *xevent, bool filtered, const rc_app_desc *desc)
+static void rc_x11_handle_event(rc_x11_window *w, XEvent *xevent, bool filtered, rc_app_loop *loop)
 {
     switch (xevent->type) {
         case KeyPress:
-            rc_x11_handle_key_press(w, &xevent->xkey, filtered, desc);
+            rc_x11_handle_key_press(w, &xevent->xkey, filtered, loop);
             break;
 
         case KeyRelease:
-            rc_x11_handle_key_release(w, &xevent->xkey, desc);
+            rc_x11_handle_key_release(w, &xevent->xkey, loop);
             break;
 
         case MapNotify:
             w->mapped = true;
+            rc_app_loop_redraw(loop);
             break;
 
         case UnmapNotify:
             w->mapped = false;
+            break;
+
+        case Expose:
+            // The last of a run of exposes for the window's parts
+            if (xevent->xexpose.count == 0) {
+                rc_app_loop_redraw(loop);
+            }
+
+            break;
+
+        case ConfigureNotify:
+            rc_x11_resize(w, rc_vec2i_make(xevent->xconfigure.width, xevent->xconfigure.height), loop);
             break;
 
         case FocusIn:
@@ -815,7 +843,7 @@ static void rc_x11_handle_event(rc_x11_window *w, XEvent *xevent, bool filtered,
                 XUnsetICFocus(w->ic);
             }
 
-            rc_x11_release_all_keys(w, desc);
+            rc_x11_release_all_keys(w, loop);
             break;
 
         case MappingNotify:
@@ -849,44 +877,81 @@ static XEvent rc_x11_next_event(Display *display)
 
 // Handle every event already queued, without waiting for more. The input method sees every event
 // first, and may keep some for itself.
-static void rc_x11_handle_events(rc_x11_window *w, const rc_app_desc *desc)
+static void rc_x11_handle_events(rc_x11_window *w, rc_app_loop *loop)
 {
     while (XPending(w->display)) {
         XEvent xevent = rc_x11_next_event(w->display);
         bool filtered = XFilterEvent(&xevent, None);
 
-        rc_x11_handle_event(w, &xevent, filtered, desc);
+        rc_x11_handle_event(w, &xevent, filtered, loop);
     }
 }
 
 
-// Sleep until an event comes, leaving it queued.
-static void rc_x11_wait_for_event(Display *display)
-{
-    XEvent next = {0};
+enum {
+    // The longest wait poll can be asked for, in milliseconds: the largest int32_t
+    RC_X11_MAX_POLL_MS = 0x7fffffff,
 
-    XPeekEvent(display, &next);
+    // How long a frame that presented nothing waits instead, in nanoseconds: a refresh at 60 Hz
+    RC_X11_UNPRESENTED_FRAME_NS = 16666667
+};
+
+// A wait of ns as poll's timeout: milliseconds, rounded up so the wait is never cut short, or -1
+// for none.
+static int rc_x11_poll_timeout(uint64_t ns)
+{
+    if (ns == RC_APP_UNTIL_EVENT) {
+        return -1;
+    }
+
+    uint64_t ms = ns / 1000000 + (ns % 1000000 != 0);
+
+    return ms < RC_X11_MAX_POLL_MS ? (int)ms : RC_X11_MAX_POLL_MS;
 }
 
 
-// Run the frame loop until the window is closed.
-static void rc_x11_run_frames(rc_x11_window *w, const rc_app_desc *desc)
+// Sleep until an event comes or timeout ns pass (RC_APP_UNTIL_EVENT: however long it takes),
+// leaving any event queued. Xlib may already hold events it has read, which poll cannot see.
+static void rc_x11_wait_for_event(Display *display, uint64_t timeout)
+{
+    struct pollfd connection = {.fd = ConnectionNumber(display), .events = POLLIN};
+
+    if (XPending(display)) {
+        return;
+    }
+
+    // Interrupted by a signal, it returns early, and the loop waits again
+    poll(&connection, 1, rc_x11_poll_timeout(timeout));
+}
+
+
+// Run the frame loop until the window is closed or the app quits.
+static void rc_x11_run_frames(rc_x11_window *w, rc_app_loop *loop)
 {
     while (true) {
-        rc_x11_handle_events(w, desc);
-        if (w->close_requested) {
+        rc_x11_handle_events(w, loop);
+        if (w->close_requested || loop->quit) {
             break;
         }
 
         // Unmapped, nothing is drawn, so we sleep until an event comes
         if (!w->mapped) {
-            rc_x11_wait_for_event(w->display);
+            rc_x11_wait_for_event(w->display, RC_APP_UNTIL_EVENT);
             continue;
         }
 
-        // Presenting waits for the display, which paces the loop
-        if (desc->frame) {
-            desc->frame(desc->user);
+        uint64_t wait = rc_app_loop_wait(loop, rc_time_now_ns());
+
+        if (wait > 0) {
+            rc_x11_wait_for_event(w->display, wait);
+            continue;
+        }
+
+        // Presenting waits for the display, which paces the loop. A frame that presents nothing
+        // (no gfx, or a render that drew nothing) waits about as long, so it doesn't spin.
+        rc_app_loop_frame(loop, rc_time_now_ns());
+        if (!rc_gfx_present()) {
+            rc_x11_wait_for_event(w->display, RC_X11_UNPRESENTED_FRAME_NS);
         }
     }
 }
@@ -901,24 +966,39 @@ const rc_x11_window *rc_x11_app_window(void)
 int32_t rc_app_run(const rc_app_desc *desc)
 {
     rc_x11_window w = {0};
+    rc_app_loop loop = rc_app_loop_make(desc);
 
-    RC_ASSERT(desc);
     if (!rc_x11_open(&w, desc)) {
         rc_print_err(RC_STR("rc_app_run: cannot open the X display\n"));
         return 1;
     }
 
     rc_x11_open_window = &w;
-    if (desc->init) {
-        desc->init(desc->user);
+    rc_x11_loop = &loop;
+    rc_app_loop_init(&loop);
+    if (!loop.quit) {
+        rc_x11_run_frames(&w, &loop);
     }
 
-    rc_x11_run_frames(&w, desc);
-    if (desc->deinit) {
-        desc->deinit(desc->user);
-    }
-
+    // gfx draws to the window, so goes before it
+    rc_app_loop_deinit(&loop);
+    rc_gfx_deinit();
+    rc_x11_loop = NULL;
     rc_x11_open_window = NULL;
     rc_x11_close(&w);
-    return 0;
+    return loop.status;
+}
+
+
+rc_vec2i rc_app_size(void)
+{
+    RC_ASSERT(rc_x11_open_window);
+    return rc_x11_open_window->size;
+}
+
+
+void rc_app_quit(int32_t status)
+{
+    RC_ASSERT(rc_x11_loop);
+    rc_app_loop_quit(rc_x11_loop, status);
 }

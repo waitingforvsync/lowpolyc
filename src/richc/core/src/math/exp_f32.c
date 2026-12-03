@@ -26,7 +26,7 @@ static float rc_exp_f32_special(float x)
         return x + x;
     }
 
-    return x > 0.0f ? rc_bitcast_u32(0x7f800000u) : 0.0f;
+    return x > 0.0f ? rc_inf_f32() : 0.0f;
 }
 
 

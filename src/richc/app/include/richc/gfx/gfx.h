@@ -1,32 +1,58 @@
 // gfx.h
 //
-// The GPU, through WebGPU's object model with richc's names: a device and its queue, a surface
-// to draw to, and command encoders whose render passes are recorded, finished and submitted.
-// Each backend (OpenGL ES 3 / WebGL2 first) keeps WebGPU's behaviour, whatever it sits on.
+// The GPU, through WebGPU's object model with richc's names, so a program reads almost line for
+// line like WebGPU's samples: device.createRenderPipeline({...}) becomes
+// rc_gfx_render_pipeline_make(&(rc_gfx_render_pipeline_desc) {...}). Each backend (OpenGL ES 3 /
+// WebGL2 first) keeps WebGPU's behaviour, whatever it sits on.
 //
-// Objects are handles: small typed structs, where {0} is none. make creates one and release
-// destroys it, except where noted (finish consumes its encoder, submit its command buffer).
+// There is one device, so it is global, as the app is: rc_gfx_init makes it, along with its queue
+// and the window's surface, and no call takes it. gfx is used only from the app's init, render
+// and deinit callbacks.
+//
+// Objects are handles: small typed structs, where {0} is none. _make creates one and _release
+// destroys it at once, as WebGPU's destroy does, except where noted (finish consumes its encoder,
+// submit its command buffer). What is made from an object keeps what it needs, so a shader module
+// may be released once its pipelines are made. But a command buffer does not keep what it uses:
+// release an object only after the last submit that uses it (asserted).
+//
+// Descriptors are structs made with designated initialisers, so they read like WebGPU's object
+// literals. Fields left out are zero, which means WebGPU's default where it has one: enums have a
+// NONE of 0 meaning the default, and a field whose WebGPU default is not zero (a write mask, say)
+// takes zero to mean that default too, saying how to get the effect of WebGPU's zero instead.
+// Where WebGPU has no default, the field is required, and a zero enum asserts; load and store ops
+// are the exception, defaulting to clear and store. Arrays end at their first empty entry, so they
+// need no counts, and unlike WebGPU's they can have no gaps.
+//
+// WebGPU's validation errors are asserts.
 
 #ifndef RC_GFX_GFX_H_
 #define RC_GFX_GFX_H_
 
-#include "richc/macros.h"
+#include "richc/bytes.h"
+#include "richc/math/vec3i.h"
+#include "richc/shader/shader.h"
 
 // ---- handles ----
 
 // Generational handles from richc/handle.template.h, so each has _is_none and _is_equal. A handle
 // to a released object is caught when it is used.
 
-#define RC_HANDLE_TYPE rc_gfx_device
+#define RC_HANDLE_TYPE rc_gfx_buffer
 #include "richc/handle.template.h"
 
-#define RC_HANDLE_TYPE rc_gfx_queue
+#define RC_HANDLE_TYPE rc_gfx_texture
 #include "richc/handle.template.h"
 
-#define RC_HANDLE_TYPE rc_gfx_surface
+#define RC_HANDLE_TYPE rc_gfx_shader_module
 #include "richc/handle.template.h"
 
-#define RC_HANDLE_TYPE rc_gfx_texture_view
+#define RC_HANDLE_TYPE rc_gfx_render_pipeline
+#include "richc/handle.template.h"
+
+#define RC_HANDLE_TYPE rc_gfx_bind_group_layout
+#include "richc/handle.template.h"
+
+#define RC_HANDLE_TYPE rc_gfx_bind_group
 #include "richc/handle.template.h"
 
 #define RC_HANDLE_TYPE rc_gfx_command_encoder
@@ -38,35 +64,280 @@
 #define RC_HANDLE_TYPE rc_gfx_command_buffer
 #include "richc/handle.template.h"
 
-// ---- device ----
+// ---- limits ----
 
-// The GPU, ready to use, or none if there is no usable GPU; why is reported on stderr (the
-// console, on wasm). On wasm the page has already set up the context. The GL backend has one
-// device at a time.
-rc_gfx_device rc_gfx_device_make(void);
+// WebGPU's limits, which size the arrays in descriptors.
+#define RC_GFX_MAX_COLOR_ATTACHMENTS 8
+#define RC_GFX_MAX_VERTEX_BUFFERS 8
+#define RC_GFX_MAX_VERTEX_ATTRIBUTES 16
+#define RC_GFX_MAX_BIND_GROUPS 4
 
-// Destroy the device. Everything made from it must already be released.
-void rc_gfx_device_release(rc_gfx_device device);
+// Our limit on the entries in one bind group. WebGPU's is the sum of its per-stage limits.
+#define RC_GFX_MAX_BIND_GROUP_ENTRIES 16
 
-// The device's one queue, which lives as long as the device.
-rc_gfx_queue rc_gfx_device_queue(rc_gfx_device device);
+// ---- the device ----
 
-// ---- surface ----
+// Make the device, its queue and the window's surface (the canvas, on wasm). Returns false if
+// there is no usable GPU, having reported why on stderr (the console, on wasm); then nothing else
+// in gfx may be called but rc_gfx_deinit.
+bool rc_gfx_init(void);
 
-// The app window's surface (the canvas, on wasm), or none if it cannot be made; why is reported.
-// Presenting waits for the display, so it paces the frames.
-rc_gfx_surface rc_gfx_surface_make(rc_gfx_device device);
+// Release everything still alive, then the device. Optional: rc_app_run does it after deinit.
+// Does nothing if there is no device.
+void rc_gfx_deinit(void);
 
-// Destroy the surface.
-void rc_gfx_surface_release(rc_gfx_surface surface);
+// ---- formats ----
 
-// A view of the texture to draw this frame into, valid until present.
-rc_gfx_texture_view rc_gfx_surface_current_view(rc_gfx_surface surface);
+// A texture's format. Only what the backends support is here.
+typedef enum rc_gfx_texture_format {
+    RC_GFX_TEXTURE_FORMAT_NONE = 0,
+    RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM,
+    RC_GFX_TEXTURE_FORMAT_DEPTH24_PLUS
+} rc_gfx_texture_format;
 
-// Show this frame's texture.
-void rc_gfx_surface_present(rc_gfx_surface surface);
+// ---- the surface ----
 
-// ---- commands ----
+// How the surface is set up. Its size follows the window's, as a canvas's texture follows the
+// canvas.
+typedef struct rc_gfx_surface_desc {
+    uint8_t format;  // rc_gfx_texture_format: rc_gfx_surface_preferred_format()
+} rc_gfx_surface_desc;
+
+// The best format for the surface, an rc_gfx_texture_format, as
+// navigator.gpu.getPreferredCanvasFormat() gives. A uint8_t, as descriptors hold it.
+uint8_t rc_gfx_surface_preferred_format(void);
+
+// Set the surface up, before the first render.
+void rc_gfx_surface_configure(const rc_gfx_surface_desc *desc);
+
+// The texture to draw this frame into, owned by the surface (so never released). As with WebGPU's
+// canvas, each frame's is a new texture, cleared to zeros, and valid until render returns, when it
+// is presented; using an earlier frame's is caught.
+rc_gfx_texture rc_gfx_surface_current_texture(void);
+
+// ---- buffers ----
+
+// What a buffer may be used for: bits, WebGPU's GPUBufferUsage values.
+typedef enum rc_gfx_buffer_usage {
+    RC_GFX_BUFFER_USAGE_COPY_DST = 0x0008,
+    RC_GFX_BUFFER_USAGE_VERTEX = 0x0020,
+    RC_GFX_BUFFER_USAGE_UNIFORM = 0x0040
+} rc_gfx_buffer_usage;
+
+typedef struct rc_gfx_buffer_desc {
+    uint32_t size;             // in bytes, a multiple of 4
+    uint32_t usage;            // rc_gfx_buffer_usage bits
+    bool mapped_at_creation;   // write its contents through rc_gfx_buffer_mapped_range, then unmap
+} rc_gfx_buffer_desc;
+
+// A new buffer: zeroed, or mapped if desc asks.
+rc_gfx_buffer rc_gfx_buffer_make(const rc_gfx_buffer_desc *desc);
+
+// Destroy the buffer.
+void rc_gfx_buffer_release(rc_gfx_buffer buffer);
+
+// The whole of a mapped buffer's contents, to write until it is unmapped.
+rc_span_bytes rc_gfx_buffer_mapped_range(rc_gfx_buffer buffer);
+
+// Hand a mapped buffer's contents to the GPU.
+void rc_gfx_buffer_unmap(rc_gfx_buffer buffer);
+
+// ---- textures ----
+
+// What a texture may be used for: bits, WebGPU's GPUTextureUsage values.
+typedef enum rc_gfx_texture_usage {
+    RC_GFX_TEXTURE_USAGE_RENDER_ATTACHMENT = 0x10
+} rc_gfx_texture_usage;
+
+typedef struct rc_gfx_texture_desc {
+    rc_vec3i size;             // width, height, and depth or array layers (0: 1)
+    uint8_t format;            // rc_gfx_texture_format
+    uint32_t usage;            // rc_gfx_texture_usage bits
+    uint32_t mip_level_count;  // 0: 1
+} rc_gfx_texture_desc;
+
+// A new texture, its contents undefined until drawn to.
+rc_gfx_texture rc_gfx_texture_make(const rc_gfx_texture_desc *desc);
+
+// Destroy the texture.
+void rc_gfx_texture_release(rc_gfx_texture texture);
+
+// Which part of a texture a view sees.
+typedef struct rc_gfx_texture_view_desc {
+    uint32_t base_mip_level;
+    uint32_t mip_level_count;  // 0: the rest
+} rc_gfx_texture_view_desc;
+
+// A view of a texture: a value, not an object, so it is never released. It is valid while its
+// texture is.
+typedef struct rc_gfx_texture_view {
+    rc_gfx_texture texture;
+    uint32_t base_mip_level;
+    uint32_t mip_level_count;
+} rc_gfx_texture_view;
+
+// A view of part of a texture, or with desc NULL, all of it: texture.createView(desc).
+rc_gfx_texture_view rc_gfx_texture_view_make(rc_gfx_texture texture, const rc_gfx_texture_view_desc *desc);
+
+// ---- shader modules ----
+
+// A shader module made from a package that rc_add_shaders built, which must outlive the module:
+// with "shaders/basic.vert.wgsl.h" included, .package = &basic_vert_wgsl.
+typedef struct rc_gfx_shader_module_desc {
+    const rc_shader_package *package;
+} rc_gfx_shader_module_desc;
+
+// A new shader module.
+rc_gfx_shader_module rc_gfx_shader_module_make(const rc_gfx_shader_module_desc *desc);
+
+// Destroy the shader module. Pipelines made from it are unaffected.
+void rc_gfx_shader_module_release(rc_gfx_shader_module module);
+
+// ---- render pipelines ----
+
+// A vertex attribute's type in its buffer.
+typedef enum rc_gfx_vertex_format {
+    RC_GFX_VERTEX_FORMAT_NONE = 0,
+    RC_GFX_VERTEX_FORMAT_FLOAT32,
+    RC_GFX_VERTEX_FORMAT_FLOAT32X2,
+    RC_GFX_VERTEX_FORMAT_FLOAT32X3,
+    RC_GFX_VERTEX_FORMAT_FLOAT32X4
+} rc_gfx_vertex_format;
+
+// Whether a vertex buffer steps per vertex or per instance. None, the default, is per vertex.
+typedef enum rc_gfx_vertex_step_mode {
+    RC_GFX_VERTEX_STEP_MODE_NONE = 0,
+    RC_GFX_VERTEX_STEP_MODE_VERTEX,
+    RC_GFX_VERTEX_STEP_MODE_INSTANCE
+} rc_gfx_vertex_step_mode;
+
+// One vertex attribute: where it is in each element, and the shader's @location it feeds.
+typedef struct rc_gfx_vertex_attribute {
+    uint8_t format;  // rc_gfx_vertex_format; NONE ends the list
+    uint32_t offset;
+    uint32_t shader_location;
+} rc_gfx_vertex_attribute;
+
+// One vertex buffer's layout. The list ends at the first with no attributes.
+typedef struct rc_gfx_vertex_buffer_layout {
+    uint32_t array_stride;
+    uint8_t step_mode;  // rc_gfx_vertex_step_mode
+    rc_gfx_vertex_attribute attributes[RC_GFX_MAX_VERTEX_ATTRIBUTES];
+} rc_gfx_vertex_buffer_layout;
+
+typedef struct rc_gfx_vertex_state {
+    rc_gfx_shader_module module;
+    rc_str entry_point;  // empty: the module's only vertex entry point
+    rc_gfx_vertex_buffer_layout buffers[RC_GFX_MAX_VERTEX_BUFFERS];
+} rc_gfx_vertex_state;
+
+// One colour target a pipeline draws to.
+typedef struct rc_gfx_color_target_state {
+    uint8_t format;  // rc_gfx_texture_format; NONE ends the list
+} rc_gfx_color_target_state;
+
+typedef struct rc_gfx_fragment_state {
+    rc_gfx_shader_module module;
+    rc_str entry_point;  // empty: the module's only fragment entry point
+    rc_gfx_color_target_state targets[RC_GFX_MAX_COLOR_ATTACHMENTS];
+} rc_gfx_fragment_state;
+
+// What the vertices make. None, the default, is a triangle list.
+typedef enum rc_gfx_primitive_topology {
+    RC_GFX_PRIMITIVE_TOPOLOGY_NONE = 0,
+    RC_GFX_PRIMITIVE_TOPOLOGY_POINT_LIST,
+    RC_GFX_PRIMITIVE_TOPOLOGY_LINE_LIST,
+    RC_GFX_PRIMITIVE_TOPOLOGY_LINE_STRIP,
+    RC_GFX_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    RC_GFX_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
+} rc_gfx_primitive_topology;
+
+// Which winding faces the viewer. None, the default, is counter-clockwise.
+typedef enum rc_gfx_front_face {
+    RC_GFX_FRONT_FACE_NONE = 0,
+    RC_GFX_FRONT_FACE_CCW,
+    RC_GFX_FRONT_FACE_CW
+} rc_gfx_front_face;
+
+// Which triangles are not drawn. None, the default, draws them all.
+typedef enum rc_gfx_cull_mode {
+    RC_GFX_CULL_MODE_NONE = 0,
+    RC_GFX_CULL_MODE_FRONT,
+    RC_GFX_CULL_MODE_BACK
+} rc_gfx_cull_mode;
+
+typedef struct rc_gfx_primitive_state {
+    uint8_t topology;   // rc_gfx_primitive_topology
+    uint8_t front_face; // rc_gfx_front_face
+    uint8_t cull_mode;  // rc_gfx_cull_mode
+} rc_gfx_primitive_state;
+
+// How a new depth compares with the one stored, for it to be drawn. There is no default.
+typedef enum rc_gfx_compare_function {
+    RC_GFX_COMPARE_FUNCTION_NONE = 0,
+    RC_GFX_COMPARE_FUNCTION_NEVER,
+    RC_GFX_COMPARE_FUNCTION_LESS,
+    RC_GFX_COMPARE_FUNCTION_EQUAL,
+    RC_GFX_COMPARE_FUNCTION_LESS_EQUAL,
+    RC_GFX_COMPARE_FUNCTION_GREATER,
+    RC_GFX_COMPARE_FUNCTION_NOT_EQUAL,
+    RC_GFX_COMPARE_FUNCTION_GREATER_EQUAL,
+    RC_GFX_COMPARE_FUNCTION_ALWAYS
+} rc_gfx_compare_function;
+
+// The depth test. A format of none means the pipeline has no depth attachment.
+typedef struct rc_gfx_depth_stencil_state {
+    uint8_t format;        // rc_gfx_texture_format
+    bool depth_write_enabled;
+    uint8_t depth_compare; // rc_gfx_compare_function, required with a format
+} rc_gfx_depth_stencil_state;
+
+// A render pipeline. Its layout is always WebGPU's 'auto': made from the bindings its entry
+// points use, and read back with rc_gfx_render_pipeline_bind_group_layout.
+typedef struct rc_gfx_render_pipeline_desc {
+    rc_gfx_vertex_state vertex;
+    rc_gfx_fragment_state fragment;
+    rc_gfx_primitive_state primitive;
+    rc_gfx_depth_stencil_state depth_stencil;
+} rc_gfx_render_pipeline_desc;
+
+// A new render pipeline. Its shader modules may be released once it is made.
+rc_gfx_render_pipeline rc_gfx_render_pipeline_make(const rc_gfx_render_pipeline_desc *desc);
+
+// Destroy the render pipeline. Bind groups made against its layouts are unaffected.
+void rc_gfx_render_pipeline_release(rc_gfx_render_pipeline pipeline);
+
+// The layout of bind group index, owned by the pipeline (so never released). Bind groups made
+// against it may be used only with this pipeline, as with WebGPU's 'auto' layouts (asserted).
+rc_gfx_bind_group_layout rc_gfx_render_pipeline_bind_group_layout(rc_gfx_render_pipeline pipeline, uint32_t index);
+
+// ---- bind groups ----
+
+// What one binding is bound to: part of a buffer, from offset, size bytes (0: the rest).
+typedef struct rc_gfx_binding_resource {
+    rc_gfx_buffer buffer;
+    uint32_t offset;  // a multiple of 256
+    uint32_t size;
+} rc_gfx_binding_resource;
+
+// One entry of a bind group. The list ends at the first with no resource.
+typedef struct rc_gfx_bind_group_entry {
+    uint32_t binding;
+    rc_gfx_binding_resource resource;
+} rc_gfx_bind_group_entry;
+
+typedef struct rc_gfx_bind_group_desc {
+    rc_gfx_bind_group_layout layout;
+    rc_gfx_bind_group_entry entries[RC_GFX_MAX_BIND_GROUP_ENTRIES];
+} rc_gfx_bind_group_desc;
+
+// A new bind group. It lives on if its layout's pipeline is released.
+rc_gfx_bind_group rc_gfx_bind_group_make(const rc_gfx_bind_group_desc *desc);
+
+// Destroy the bind group.
+void rc_gfx_bind_group_release(rc_gfx_bind_group group);
+
+// ---- render passes ----
 
 // A colour, each channel 0 to 1. It is written to an attachment as it is, and only converted if
 // the attachment's format is sRGB.
@@ -84,44 +355,70 @@ typedef enum rc_gfx_load_op {
     RC_GFX_LOAD_OP_LOAD
 } rc_gfx_load_op;
 
-// What a render pass does with an attachment's contents at the end.
-// None, the default, keeps them.
+// What a render pass does with an attachment's contents at the end. None, the default, keeps
+// them.
 typedef enum rc_gfx_store_op {
     RC_GFX_STORE_OP_NONE = 0,
     RC_GFX_STORE_OP_STORE,
     RC_GFX_STORE_OP_DISCARD
 } rc_gfx_store_op;
 
-// WebGPU's limit on colour attachments per render pass.
-#define RC_GFX_MAX_COLOR_ATTACHMENTS 8
-
-// One colour attachment of a render pass: the view drawn to, and what happens to its contents.
+// One colour attachment of a render pass. The list ends at the first with no view.
 typedef struct rc_gfx_color_attachment {
     rc_gfx_texture_view view;
+    rc_gfx_color clear_value;
     uint8_t load_op;   // rc_gfx_load_op
     uint8_t store_op;  // rc_gfx_store_op
-    rc_gfx_color clear_value;
 } rc_gfx_color_attachment;
 
-// A render pass's colour attachments, the first color_count of color.
+// The depth attachment of a render pass, if it has a view.
+typedef struct rc_gfx_depth_stencil_attachment {
+    rc_gfx_texture_view view;
+    float depth_clear_value;
+    uint8_t depth_load_op;   // rc_gfx_load_op
+    uint8_t depth_store_op;  // rc_gfx_store_op
+} rc_gfx_depth_stencil_attachment;
+
 typedef struct rc_gfx_render_pass_desc {
-    rc_gfx_color_attachment color[RC_GFX_MAX_COLOR_ATTACHMENTS];
-    uint32_t color_count;
+    rc_gfx_color_attachment color_attachments[RC_GFX_MAX_COLOR_ATTACHMENTS];
+    rc_gfx_depth_stencil_attachment depth_stencil_attachment;
 } rc_gfx_render_pass_desc;
 
-// A new, empty command encoder.
-rc_gfx_command_encoder rc_gfx_command_encoder_make(rc_gfx_device device);
+// Draw with pipeline from now on.
+void rc_gfx_render_pass_set_pipeline(rc_gfx_render_pass pass, rc_gfx_render_pipeline pipeline);
 
-// Start recording a render pass. Nothing else may be recorded on the encoder until it ends.
-rc_gfx_render_pass rc_gfx_command_encoder_begin_render_pass(rc_gfx_command_encoder encoder, const rc_gfx_render_pass_desc *desc);
+// Bind group to the pipeline's group index.
+void rc_gfx_render_pass_set_bind_group(rc_gfx_render_pass pass, uint32_t index, rc_gfx_bind_group group);
+
+// Feed vertex buffer slot from buffer, from offset, size bytes (0: the rest).
+void rc_gfx_render_pass_set_vertex_buffer(rc_gfx_render_pass pass, uint32_t slot, rc_gfx_buffer buffer, uint32_t offset, uint32_t size);
+
+// Draw instance_count instances of vertex_count vertices, starting from first_vertex and
+// first_instance.
+void rc_gfx_render_pass_draw(rc_gfx_render_pass pass, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex,
+                             uint32_t first_instance);
 
 // Finish recording the render pass.
 void rc_gfx_render_pass_end(rc_gfx_render_pass pass);
 
+// ---- commands ----
+
+// A new, empty command encoder.
+rc_gfx_command_encoder rc_gfx_command_encoder_make(void);
+
+// Start recording a render pass. Nothing else may be recorded on the encoder until it ends.
+rc_gfx_render_pass rc_gfx_command_encoder_begin_render_pass(rc_gfx_command_encoder encoder, const rc_gfx_render_pass_desc *desc);
+
 // Turn everything recorded into a command buffer, consuming the encoder.
 rc_gfx_command_buffer rc_gfx_command_encoder_finish(rc_gfx_command_encoder encoder);
 
+// ---- the queue ----
+
 // Run a command buffer on the GPU, consuming it.
-void rc_gfx_queue_submit(rc_gfx_queue queue, rc_gfx_command_buffer commands);
+void rc_gfx_queue_submit(rc_gfx_command_buffer commands);
+
+// Write data into buffer at offset (both multiples of 4). Command buffers submitted after this
+// see the new data, and ones submitted before see the old, wherever they were recorded.
+void rc_gfx_queue_write_buffer(rc_gfx_buffer buffer, uint32_t offset, rc_view_bytes data);
 
 #endif // RC_GFX_GFX_H_

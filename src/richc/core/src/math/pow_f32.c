@@ -89,7 +89,7 @@ static float rc_pow_f32_infinite_y(float x, float y)
         return 1.0f;
     }
 
-    return (magnitude > 1.0f) == (y > 0.0f) ? rc_bitcast_u32(0x7f800000u) : 0.0f;
+    return (magnitude > 1.0f) == (y > 0.0f) ? rc_inf_f32() : 0.0f;
 }
 
 
@@ -97,7 +97,7 @@ static float rc_pow_f32_infinite_y(float x, float y)
 static float rc_pow_f32_zero_or_infinite_x(float x, float y)
 {
     bool infinite = (x == 0.0f) == (y < 0.0f);
-    float magnitude = infinite ? rc_bitcast_u32(0x7f800000u) : 0.0f;
+    float magnitude = infinite ? rc_inf_f32() : 0.0f;
 
     return rc_pow_f32_is_odd(y) ? rc_copysign_f32(magnitude, x) : magnitude;
 }

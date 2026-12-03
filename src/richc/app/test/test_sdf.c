@@ -97,7 +97,7 @@ static rc_vec2f on_circle(rc_vec2f centre, float radius, float angle)
 // at its ends meet. The last ends where the first starts.
 static rc_view_ttf_edge circle(rc_vec2f centre, float radius, rc_arena *arena)
 {
-    float eighth = 0.785398163f;
+    float eighth = rc_pi_f32() / 4.0f;
     float control_radius = radius / rc_cos_f32(eighth * 0.5f);
     rc_array_ttf_edge edges = {0};
 

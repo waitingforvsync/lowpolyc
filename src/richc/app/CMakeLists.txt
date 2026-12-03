@@ -2,6 +2,7 @@
 
 add_library(richc_app STATIC
     src/keys.c
+    src/loop.c
     src/font/font.c
     src/font/sdf.c
     src/font/ttf.c
@@ -12,6 +13,8 @@ add_library(richc_app STATIC
     include/richc/gfx/gfx.h
     include/richc/image/image.h
     src/keys.h
+    src/loop.h
+    src/gfx/present.h
     src/font/sdf.h
     src/font/ttf.h
     src/platform/gl_context.h
@@ -21,7 +24,8 @@ target_include_directories(richc_app
     PUBLIC  include
     PRIVATE src)
 
-target_link_libraries(richc_app PUBLIC richc)
+# gfx.h makes shader modules from richc_shader's packages
+target_link_libraries(richc_app PUBLIC richc richc_shader)
 
 # One platform per target, chosen here rather than by #if
 if(RICHC_WASM)

@@ -2,17 +2,21 @@
 //
 // The OpenGL ES 3.0 backend behind gfx.h.
 //
-// Every object lives in a genpool here, and its handle indexes the pool. A GL context belongs to
-// one thread, so the backend has one device at a time, and its state is file-static. The pools
-// live in the device's arena, and go when it is released.
+// There is one device, and a GL context belongs to one thread anyway, so the backend's state is
+// file-static. Every object lives in a genpool, and its handle indexes the pool. The pools live in
+// the backend's arena, and go with it at rc_gfx_deinit.
 //
 // Encoders record commands rather than calling GL, and submit replays them, so work reaches GL in
 // the order WebGPU would run it. A submitted command array is kept for the next encoder to
 // reuse, so steady frames allocate nothing.
+//
+// So far the only texture is the surface's, which is the window's own framebuffer. It will become
+// a texture of its own, copied to the window flipped at present (PLAN.md, "Y down on GL").
 
 #include "richc/gfx/gfx.h"
 
 #include "gfx/gl/gl.h"
+#include "gfx/present.h"
 #include "richc/arena.h"
 #include "richc/mstr.h"
 #include "richc/print.h"
@@ -43,16 +47,11 @@ typedef struct rc_gl_command {
 
 // ---- objects ----
 
-// A surface: the app window, and the view of it that render passes draw to.
-typedef struct rc_gl_surface {
-    rc_gl_window window;
-    rc_gfx_texture_view view;
-} rc_gl_surface;
-
-// A texture view. So far the only kind is a surface's.
-typedef struct rc_gl_texture_view {
-    rc_gfx_surface surface;
-} rc_gl_texture_view;
+// A texture. So far the only one is the surface's.
+typedef struct rc_gl_texture {
+    uint32_t mip_level_count;
+    uint8_t format;  // rc_gfx_texture_format
+} rc_gl_texture;
 
 // A command encoder, and whether it is recording a render pass.
 typedef struct rc_gl_encoder {
@@ -65,14 +64,9 @@ typedef struct rc_gl_command_buffer {
     rc_array_gl_command commands;
 } rc_gl_command_buffer;
 
-#define RC_GENPOOL_TYPE rc_gl_surface
-#define RC_GENPOOL_NAME gl_surface
-#define RC_GENPOOL_HANDLE rc_gfx_surface
-#include "richc/genpool.template.h"
-
-#define RC_GENPOOL_TYPE rc_gl_texture_view
-#define RC_GENPOOL_NAME gl_texture_view
-#define RC_GENPOOL_HANDLE rc_gfx_texture_view
+#define RC_GENPOOL_TYPE rc_gl_texture
+#define RC_GENPOOL_NAME gl_texture
+#define RC_GENPOOL_HANDLE rc_gfx_texture
 #include "richc/genpool.template.h"
 
 #define RC_GENPOOL_TYPE rc_gl_encoder
@@ -87,42 +81,33 @@ typedef struct rc_gl_command_buffer {
 
 // ---- the backend ----
 
-// Everything the backend holds for its one device.
+// Everything the backend holds for the device. {0} is no device.
 typedef struct rc_gl_backend {
-    // The device, or none. Its queue shares its index and generation.
-    rc_gfx_device device;
-
-    // How many devices have been made, which numbers each one's generation. It outlives the
-    // devices, so a handle to a released device never matches a later one.
-    uint32_t devices_made;
+    bool initialised;
 
     rc_gl_context context;
+    rc_gl_window window;
     rc_arena arena;
 
-    rc_genpool_gl_surface surfaces;
-    rc_genpool_gl_texture_view texture_views;
+    rc_genpool_gl_texture textures;
     rc_genpool_gl_encoder encoders;
     rc_genpool_gl_command_buffer command_buffers;
 
     // Emptied command arrays, for the next encoders
     rc_array_gl_command_list spare_commands;
+
+    // rc_gfx_texture_format: the surface's, once configured
+    uint8_t surface_format;
+
+    // This frame's surface texture, or none until render takes it
+    rc_gfx_texture surface_texture;
+
+    // Whether the surface holds anything drawn this frame. Until it does, it holds zeros, as a
+    // canvas's new texture does.
+    bool surface_drawn;
 } rc_gl_backend;
 
 static rc_gl_backend the_backend;
-
-// True when device is the current device.
-static bool rc_gl_device_is_valid(rc_gfx_device device)
-{
-    return !rc_gfx_device_is_none(device) && rc_gfx_device_is_equal(device, the_backend.device);
-}
-
-
-// True when queue is the current device's.
-static bool rc_gl_queue_is_valid(rc_gfx_queue queue)
-{
-    return rc_gl_device_is_valid((rc_gfx_device) {.index_ = queue.index_, .gen_ = queue.gen_});
-}
-
 
 #ifndef NDEBUG
 // Report every GL error raised since the last check, as from where.
@@ -141,13 +126,13 @@ static void rc_gl_report_errors(rc_str where)
 #endif
 
 
-// ---- device ----
+// ---- the device ----
 
 // Report that GL has no function called name.
 static void rc_gl_report_missing(const char *name)
 {
     rc_arena scratch = rc_arena_make_default();
-    rc_mstr message = rc_mstr_from_str(RC_STR("rc_gfx_device_make: GL has no "), 64, &scratch);
+    rc_mstr message = rc_mstr_from_str(RC_STR("rc_gfx_init: GL has no "), 64, &scratch);
 
     rc_mstr_append(&message, rc_str_from_cstr(name), &scratch);
     rc_mstr_append_char(&message, '\n', &scratch);
@@ -169,114 +154,156 @@ static bool rc_gl_load_all(const rc_gl_context *context)
 }
 
 
-// The device, on a new context with every GL function we use; none if that can't be had.
-static rc_gfx_device rc_gl_device_make(void)
+// The device, on context and the window: everything else starts empty.
+static void rc_gl_backend_start(rc_gl_context context, rc_gl_window window)
 {
+    the_backend = (rc_gl_backend) {
+        .initialised = true,
+        .context = context,
+        .window = window,
+        .arena = rc_arena_make_default()
+    };
+}
+
+
+// Start the device on context, drawing to the window, if context has every GL function we use and
+// the window can be drawn to. Otherwise release context and return false; the reason is reported.
+static bool rc_gl_backend_start_on(rc_gl_context context)
+{
+    if (!rc_gl_load_all(&context)) {
+        rc_gl_context_release(&context);
+        return false;
+    }
+
+    rc_gl_window window = rc_gl_window_make(&context);
+
+    if (!window.surface_) {
+        rc_gl_context_release(&context);
+        return false;
+    }
+
+    rc_gl_backend_start(context, window);
+    return true;
+}
+
+
+bool rc_gfx_init(void)
+{
+    RC_ASSERT(!the_backend.initialised);
+
     rc_gl_context context = rc_gl_context_make();
 
     // rc_gl_context_make reports its own failures
     if (!context.context_) {
-        return (rc_gfx_device) {0};
+        return false;
     }
 
-    if (!rc_gl_load_all(&context)) {
-        rc_gl_context_release(&context);
-        return (rc_gfx_device) {0};
-    }
-
-    the_backend.devices_made++;
-    the_backend.device = (rc_gfx_device) {.index_ = 0, .gen_ = the_backend.devices_made * 2 - 1};
-    the_backend.context = context;
-    the_backend.arena = rc_arena_make_default();
-    return the_backend.device;
+    return rc_gl_backend_start_on(context);
 }
 
 
-rc_gfx_device rc_gfx_device_make(void)
+void rc_gfx_deinit(void)
 {
-    if (!rc_gfx_device_is_none(the_backend.device)) {
-        rc_print_err(RC_STR("rc_gfx_device_make: the GL backend has one device at a time\n"));
-        return (rc_gfx_device) {0};
+    rc_gl_backend *b = &the_backend;
+
+    if (!b->initialised) {
+        return;
     }
-
-    return rc_gl_device_make();
-}
-
-
-void rc_gfx_device_release(rc_gfx_device device)
-{
-    RC_ASSERT(rc_gl_device_is_valid(device));
 
     // The pools and command arrays all live in the arena
-    rc_gl_context_release(&the_backend.context);
-    rc_arena_release(&the_backend.arena);
-    the_backend = (rc_gl_backend) {.devices_made = the_backend.devices_made};
+    rc_gl_window_release(&b->window, &b->context);
+    rc_gl_context_release(&b->context);
+    rc_arena_release(&b->arena);
+    *b = (rc_gl_backend) {0};
 }
 
 
-rc_gfx_queue rc_gfx_device_queue(rc_gfx_device device)
+// ---- the surface ----
+
+uint8_t rc_gfx_surface_preferred_format(void)
 {
-    RC_ASSERT(rc_gl_device_is_valid(device));
-    return (rc_gfx_queue) {.index_ = device.index_, .gen_ = device.gen_};
+    RC_ASSERT(the_backend.initialised);
+    return RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM;
 }
 
 
-// ---- surface ----
+void rc_gfx_surface_configure(const rc_gfx_surface_desc *desc)
+{
+    RC_ASSERT(the_backend.initialised);
+    RC_ASSERT(desc);
 
-// Add a surface on window to the pools, with the view of it that render passes draw to.
-static rc_gfx_surface rc_gl_surface_add(rc_gl_window window)
+    // The window's framebuffer has only the one format
+    RC_ASSERT(desc->format == RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM);
+    the_backend.surface_format = desc->format;
+}
+
+
+rc_gfx_texture rc_gfx_surface_current_texture(void)
 {
     rc_gl_backend *b = &the_backend;
-    rc_gfx_surface surface = rc_genpool_gl_surface_add(&b->surfaces, (rc_gl_surface) {.window = window}, &b->arena);
-    rc_gfx_texture_view view = rc_genpool_gl_texture_view_add(&b->texture_views, (rc_gl_texture_view) {.surface = surface}, &b->arena);
 
-    rc_genpool_gl_surface_at(&b->surfaces, surface)->view = view;
-    return surface;
-}
+    RC_ASSERT(b->surface_format != RC_GFX_TEXTURE_FORMAT_NONE);
+    if (rc_gfx_texture_is_none(b->surface_texture)) {
+        rc_gl_texture texture = {.mip_level_count = 1, .format = b->surface_format};
 
-
-// The surface on a new window, or none if there is no window (rc_gl_window_make reported why).
-static rc_gfx_surface rc_gl_surface_make(void)
-{
-    rc_gl_window window = rc_gl_window_make(&the_backend.context);
-
-    if (!window.surface_) {
-        return (rc_gfx_surface) {0};
+        b->surface_texture = rc_genpool_gl_texture_add(&b->textures, texture, &b->arena);
     }
 
-    return rc_gl_surface_add(window);
+    return b->surface_texture;
 }
 
 
-rc_gfx_surface rc_gfx_surface_make(rc_gfx_device device)
+// Clear the window's framebuffer to colour, unlimited by the scissor or the colour mask, as
+// WebGPU's clears are.
+static void rc_gl_clear_surface(rc_gfx_color colour)
 {
-    RC_ASSERT(rc_gl_device_is_valid(device));
-    return rc_gl_surface_make();
+    GLfloat value[4] = {colour.r, colour.g, colour.b, colour.a};
+
+    rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    rc_glDisable(GL_SCISSOR_TEST);
+    rc_glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    rc_glClearBufferfv(GL_COLOR, 0, value);
 }
 
 
-void rc_gfx_surface_release(rc_gfx_surface surface)
+bool rc_gfx_present(void)
 {
     rc_gl_backend *b = &the_backend;
-    rc_gl_surface *s = rc_genpool_gl_surface_at(&b->surfaces, surface);
 
-    rc_genpool_gl_texture_view_remove(&b->texture_views, s->view);
-    rc_gl_window_release(&s->window, &b->context);
-    rc_genpool_gl_surface_remove(&b->surfaces, surface);
+    if (!b->initialised || rc_gfx_texture_is_none(b->surface_texture)) {
+        return false;
+    }
+
+    // Taken but never drawn to, the texture is still all zeros
+    if (!b->surface_drawn) {
+        rc_gl_clear_surface((rc_gfx_color) {0});
+    }
+
+    rc_gl_window_present(b->window, &b->context);
+
+    // The next frame's texture is new, with a new handle, so views of this one are caught
+    rc_genpool_gl_texture_remove(&b->textures, b->surface_texture);
+    b->surface_texture = (rc_gfx_texture) {0};
+    b->surface_drawn = false;
+    return true;
 }
 
 
-rc_gfx_texture_view rc_gfx_surface_current_view(rc_gfx_surface surface)
+// ---- textures ----
+
+rc_gfx_texture_view rc_gfx_texture_view_make(rc_gfx_texture texture, const rc_gfx_texture_view_desc *desc)
 {
-    return rc_genpool_gl_surface_get(&the_backend.surfaces, surface).view;
-}
+    rc_gl_texture t = rc_genpool_gl_texture_get(&the_backend.textures, texture);
+    rc_gfx_texture_view_desc whole = {0};
+    const rc_gfx_texture_view_desc *d = desc ? desc : &whole;
 
+    RC_ASSERT(d->base_mip_level < t.mip_level_count);
 
-void rc_gfx_surface_present(rc_gfx_surface surface)
-{
-    rc_gl_window window = rc_genpool_gl_surface_get(&the_backend.surfaces, surface).window;
+    uint32_t rest = t.mip_level_count - d->base_mip_level;
+    uint32_t count = d->mip_level_count ? d->mip_level_count : rest;
 
-    rc_gl_window_present(window, &the_backend.context);
+    RC_ASSERT(count <= rest);
+    return (rc_gfx_texture_view) {.texture = texture, .base_mip_level = d->base_mip_level, .mip_level_count = count};
 }
 
 
@@ -293,20 +320,13 @@ static rc_array_gl_command rc_gl_take_spare_commands(void)
 }
 
 
-// Add an encoder to the pool, recording into a spare command array if there is one.
-static rc_gfx_command_encoder rc_gl_encoder_add(void)
+rc_gfx_command_encoder rc_gfx_command_encoder_make(void)
 {
     rc_gl_backend *b = &the_backend;
     rc_gl_encoder encoder = {.commands = rc_gl_take_spare_commands()};
 
+    RC_ASSERT(b->initialised);
     return rc_genpool_gl_encoder_add(&b->encoders, encoder, &b->arena);
-}
-
-
-rc_gfx_command_encoder rc_gfx_command_encoder_make(rc_gfx_device device)
-{
-    RC_ASSERT(rc_gl_device_is_valid(device));
-    return rc_gl_encoder_add();
 }
 
 
@@ -317,24 +337,72 @@ static void rc_gl_record(rc_gl_encoder *e, rc_gl_command command)
 }
 
 
-// True if desc has room for its attachments, and each is a live texture view.
-static bool rc_gl_render_pass_desc_is_valid(const rc_gfx_render_pass_desc *desc)
+// How many colour attachments desc has: those before the first with no view.
+static uint32_t rc_gl_color_attachment_count(const rc_gfx_render_pass_desc *desc)
 {
-    if (!desc) {
+    uint32_t count = 0;
+
+    while (count < RC_GFX_MAX_COLOR_ATTACHMENTS && !rc_gfx_texture_is_none(desc->color_attachments[count].view.texture)) {
+        count++;
+    }
+
+    return count;
+}
+
+
+// True if a render pass can draw to view: one mip of a live texture. So far that is only this
+// frame's surface texture.
+static bool rc_gl_attachment_view_is_valid(rc_gfx_texture_view view)
+{
+    if (!rc_genpool_gl_texture_is_valid(&the_backend.textures, view.texture)) {
         return false;
     }
 
-    if (desc->color_count > RC_GFX_MAX_COLOR_ATTACHMENTS) {
+    return view.mip_level_count == 1 && rc_gfx_texture_is_equal(view.texture, the_backend.surface_texture);
+}
+
+
+// True if a render pass can draw to attachment, and its ops are ones we know.
+static bool rc_gl_color_attachment_is_valid(const rc_gfx_color_attachment *attachment)
+{
+    if (attachment->load_op > RC_GFX_LOAD_OP_LOAD || attachment->store_op > RC_GFX_STORE_OP_DISCARD) {
         return false;
     }
 
-    for (uint32_t i = 0; i < desc->color_count; i++) {
-        if (!rc_genpool_gl_texture_view_is_valid(&the_backend.texture_views, desc->color[i].view)) {
+    return rc_gl_attachment_view_is_valid(attachment->view);
+}
+
+
+// True if every colour attachment from first on has no view, so the list has no gaps.
+static bool rc_gl_color_attachments_are_empty_from(const rc_gfx_render_pass_desc *desc, uint32_t first)
+{
+    for (uint32_t i = first; i < RC_GFX_MAX_COLOR_ATTACHMENTS; i++) {
+        if (!rc_gfx_texture_is_none(desc->color_attachments[i].view.texture)) {
             return false;
         }
     }
 
     return true;
+}
+
+
+// True if a render pass can draw to desc's attachments. So far that is one colour attachment, the
+// window's, and no depth attachment.
+static bool rc_gl_render_pass_desc_is_valid(const rc_gfx_render_pass_desc *desc)
+{
+    if (!desc || rc_gl_color_attachment_count(desc) != 1) {
+        return false;
+    }
+
+    if (!rc_gl_color_attachments_are_empty_from(desc, 1)) {
+        return false;
+    }
+
+    if (!rc_gfx_texture_is_none(desc->depth_stencil_attachment.view.texture)) {
+        return false;
+    }
+
+    return rc_gl_color_attachment_is_valid(&desc->color_attachments[0]);
 }
 
 
@@ -378,39 +446,38 @@ rc_gfx_command_buffer rc_gfx_command_encoder_finish(rc_gfx_command_encoder encod
 
 // ---- replay ----
 
-// Start a render pass: bind its framebuffer and clear the attachments that ask for it.
+// Start a render pass on the window's framebuffer: clear its attachment, or keep what it holds,
+// which is zeros if nothing has drawn to it this frame.
 static void rc_gl_begin_render_pass(const rc_gfx_render_pass_desc *desc)
 {
-    // Every view so far is a surface's, and a surface's framebuffer has the one colour buffer
-    RC_ASSERT(desc->color_count <= 1);
-    rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    const rc_gfx_color_attachment *attachment = &desc->color_attachments[0];
 
-    // Clears are limited by the scissor and the colour mask, but WebGPU's never are
-    rc_glDisable(GL_SCISSOR_TEST);
-    rc_glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    for (uint32_t i = 0; i < desc->color_count; i++) {
-        const rc_gfx_color_attachment *attachment = &desc->color[i];
-
-        if (attachment->load_op != RC_GFX_LOAD_OP_LOAD) {
-            rc_gfx_color c = attachment->clear_value;
-            GLfloat value[4] = {c.r, c.g, c.b, c.a};
-
-            rc_glClearBufferfv(GL_COLOR, (GLint)i, value);
-        }
+    // A texture released, or a surface texture presented, since the pass was recorded
+    RC_ASSERT(rc_gl_render_pass_desc_is_valid(desc));
+    if (attachment->load_op != RC_GFX_LOAD_OP_LOAD) {
+        rc_gl_clear_surface(attachment->clear_value);
     }
+    else if (!the_backend.surface_drawn) {
+        rc_gl_clear_surface((rc_gfx_color) {0});
+    }
+    else {
+        rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    }
+
+    the_backend.surface_drawn = true;
 }
 
 
-// End a render pass: let GL drop the attachments it need not keep.
+// End a render pass: let GL drop the attachment if it need not keep it, after which it reads as
+// zeros again.
 static void rc_gl_end_render_pass(const rc_gfx_render_pass_desc *desc)
 {
-    for (uint32_t i = 0; i < desc->color_count; i++) {
-        if (desc->color[i].store_op == RC_GFX_STORE_OP_DISCARD) {
-            // A surface's framebuffer names its colour buffer GL_COLOR
-            GLenum attachment = GL_COLOR;
+    if (desc->color_attachments[0].store_op == RC_GFX_STORE_OP_DISCARD) {
+        // The window's framebuffer names its colour buffer GL_COLOR
+        GLenum attachment = GL_COLOR;
 
-            rc_glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &attachment);
-        }
+        rc_glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &attachment);
+        the_backend.surface_drawn = false;
     }
 }
 
@@ -442,12 +509,11 @@ static void rc_gl_replay(rc_view_gl_command commands)
 }
 
 
-void rc_gfx_queue_submit(rc_gfx_queue queue, rc_gfx_command_buffer commands)
+void rc_gfx_queue_submit(rc_gfx_command_buffer commands)
 {
     rc_gl_backend *b = &the_backend;
     rc_array_gl_command recorded = rc_genpool_gl_command_buffer_get(&b->command_buffers, commands).commands;
 
-    RC_ASSERT(rc_gl_queue_is_valid(queue));
     rc_genpool_gl_command_buffer_remove(&b->command_buffers, commands);
     rc_gl_replay(recorded.view);
 

@@ -209,10 +209,6 @@ rc_str_pair rc_str_last_split(rc_str s, rc_str split_by)
 const char *rc_str_as_cstr(rc_str s, char *buf, uint32_t buf_size)
 {
     RC_ASSERT(rc_str_is_valid(s));
-    if (s.data && s.data[s.len] == '\0') {
-        return s.data;
-    }
-
     if (!buf || buf_size == 0) {
         return NULL;
     }

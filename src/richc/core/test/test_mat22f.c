@@ -176,7 +176,7 @@ RC_TEST(mat22f, inverse_of_a_rotation_is_its_transpose)
 
 RC_TEST(mat22f, make_rotation)
 {
-    rc_mat22f quarter = rc_mat22f_make_rotation(1.5707963f);
+    rc_mat22f quarter = rc_mat22f_make_rotation(rc_pi_f32() / 2.0f);
     rc_mat22f thirty = rc_mat22f_make_rotation(0.52359878f);
     rc_mat22f none = rc_mat22f_make_rotation(0.0f);
 
