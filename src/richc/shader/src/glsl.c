@@ -596,10 +596,17 @@ static void rc_glsl_write_main(rc_writer *w, rc_arena *arena)
         rc_glsl_write_output(w, rc_view_wgsl_io_slot_get(w->entry.outputs, i), arena);
     }
 
-    // WebGPU's clip-space depth runs from 0 to 1, and GL ES's from -1 to 1
+    // WebGPU's clip-space depth runs from 0 to 1, and GL ES's from -1 to 1. WebGPU's framebuffer
+    // has row 0 at the top, and GL's at the bottom, so y is flipped too: the GL backend draws into
+    // a texture, flips it again as it presents, and reverses the front face to match. WebGPU's
+    // points are always one pixel, and GL ES's are undefined unless the vertex shader sizes them.
     if (w->target == RC_SHADER_TARGET_GLSL_ES300 && w->entry.stage == RC_SHADER_STAGE_VERTEX) {
         rc_writer_line(w, arena);
         rc_writer_put(w, RC_STR("gl_Position.z = 2.0 * gl_Position.z - gl_Position.w;"), arena);
+        rc_writer_line(w, arena);
+        rc_writer_put(w, RC_STR("gl_Position.y = -gl_Position.y;"), arena);
+        rc_writer_line(w, arena);
+        rc_writer_put(w, RC_STR("gl_PointSize = 1.0;"), arena);
     }
 
     w->indent--;

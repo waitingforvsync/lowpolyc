@@ -122,4 +122,26 @@ rc_vec2i rc_app_size(void);
 // returns status; on wasm the page stays as it is. Called from init, there is no first render.
 void rc_app_quit(int32_t status);
 
+// ---- the entry point ----
+
+// Define the program's entry point, to call fn, an int32_t (*)(void) that typically returns
+// rc_app_run's result, and give back what fn returns. Written once at file scope, with no
+// semicolon after it: RC_MAIN(run). Natively it defines main, and on wasm the start export that
+// the page's script (richc's run.js) calls once the module has loaded. On Windows it will define
+// WinMain, once that platform exists.
+#if defined(__wasm__)
+#  define RC_MAIN(fn) \
+    __attribute__((export_name("start"))) int32_t rc_app_start_(void); \
+    int32_t rc_app_start_(void) \
+    { \
+        return fn(); \
+    }
+#else
+#  define RC_MAIN(fn) \
+    int main(void) \
+    { \
+        return (int)fn(); \
+    }
+#endif
+
 #endif // RC_APP_APP_H_

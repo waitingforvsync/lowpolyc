@@ -174,7 +174,11 @@ What lowpoly needs next sets the order. Likely:
 - Rendering on its own thread, chosen through `rc_app_desc`: natively a
   thread, and in the browser a worker given the canvas with
   `transferControlToOffscreen` (the wasm threads build only).
-- Wayland, Windows and macOS.
+- Wayland, Windows and macOS. On Windows, `RC_MAIN` defines `WinMain`.
+- `RC_MAIN` passing the program's arguments to its function, as `rc_view_str`:
+  the command line natively, and the page URL's parameters in the browser.
+  lowpoly's entry points (`native/main.c`, `wasm/main.c`) move to `RC_MAIN`
+  then, as its native one needs `--test`.
 
 ## Text
 
@@ -495,7 +499,11 @@ the matching is internal, and user code never sees it:
   current texture is a real texture with its own framebuffer, and presenting
   copies it to the window flipped with `glBlitFramebuffer`.
 - The copy costs a full-screen read and write each frame (about 8 MB each at
-  1920x1080). Measure it natively and in Chrome in step 6c before settling.
+  1920x1080). Measured in step 6c on an integrated Radeon (Cezanne) at
+  1920x1080: 0.28 to 0.32 ms natively (glFinish around it), and 0.63 to 0.66
+  ms in Chrome through ANGLE's GL backend (a GPU timer query), about 2% and 4%
+  of a 60 Hz frame. Flipping costs nothing over a straight copy. Settled: we
+  keep it.
 - D3D's conventions are WebGPU's, so its HLSL needs neither the flip nor the
   depth remap. Vulkan's clip space is y down: a flip in the shader, or a
   negative viewport height.
@@ -527,16 +535,34 @@ the matching is internal, and user code never sees it:
   sharing a buffer with another usage (WebGL2 forbids it), blending or write
   masks that differ between colour targets, and storage buffers (an error at
   pipeline creation). The uniform buffer offset alignment is reported as 256.
-- **wasm**: `gl.js` gains tables mapping integer names to WebGL buffers,
-  programs, shaders, VAOs, textures, samplers and framebuffers, and passes
-  strings as a pointer and a length. `gl.h` grows to match.
+- **wasm**: `gl.js` gains a table mapping integer names to WebGL objects,
+  and takes GL's own parameters, decoding pointers into the module's memory.
+  `gl.h` grows to match.
+- **Left from 6c's review**, to settle when they matter:
+  - Every recorded command is as big as a render pass's descriptor (312
+    bytes), so a draw costs that much. Before text drawing (step 8) issues
+    many draws, keep the descriptors in an array beside the commands.
+  - A render pass's handle is its encoder's, so an ended pass's handle works
+    again once the encoder begins another pass. WebGPU calls it invalid.
+  - The surface's size is `rc_app_size()`. Not verified either way: a browser
+    may make the drawing buffer smaller than the canvas, and Mesa's drawable
+    may lag a resize by a frame, either of which would put the copy in the
+    wrong place. `drawingBufferWidth` and `eglQuerySurface` give the real
+    size.
+  - A GL 4.6 backend using `glClipControl`'s upper-left origin may find the
+    driver already reverses the front face (said of Mesa, not checked), so it
+    must not reverse it again as the ES path does.
 
 ### Examples
 
 `src/richc/app/examples/`, one directory per sample (`hello_triangle`,
 `rotating_cube`, later `textured_cube`), each a native program and a page on
-the GitHub Pages site. The shaders and cube data come from the WebGPU samples,
-so they keep its BSD-3-Clause notice.
+the GitHub Pages site, at `examples/<name>/`. Each ends with `RC_MAIN(run)`
+(`app.h`), which defines `main` natively and the `start` export on wasm.
+`rc_add_example` in the examples' CMakeLists.txt builds one, and on wasm its
+page from `web/index.html.in` and the shared `web/example.js`. `RICHC_BUILD_EXAMPLES` turns them off. The shaders
+and cube data come from the WebGPU samples, so they keep its BSD-3-Clause
+notice.
 
 ### Testing
 
@@ -563,12 +589,14 @@ Each followed by an adversarial review.
   natively and on wasm; gfx's device, queue and surface made global;
   `editor.c` sleeping until an event. In core, `rc_inf_f32()` and the
   projections.
-- **6c. `helloTriangle`.** Shader modules, pipelines with `'auto'` layouts,
-  `set_pipeline` and `draw`, the flip and the copy at present, and the GL and
-  `gl.js` additions. Natively, then wasm. Measure the copy.
-- **6d. `rotatingCube`.** Buffers, `mapped_at_creation`, `queue_write_buffer`,
-  bind groups and `bind_group_layout`, vertex buffers and attributes, culling,
-  front face, depth, and a depth texture.
+- **6c. `helloTriangle`.** Shader modules, pipelines, `set_pipeline` and
+  `draw`, the flip and the copy at present, the GL and `gl.js` additions, and
+  the examples' build. Natively, then wasm. Measure the copy.
+- **6d. `rotatingCube`.** Pipelines' `'auto'` layouts and their binding points,
+  buffers, `mapped_at_creation`, `queue_write_buffer`, bind groups and
+  `bind_group_layout`, vertex buffers and attributes, `first_instance`, depth,
+  and a depth texture. (The layouts moved here from 6c, which binds nothing,
+  so they are tested by the first sample that uses them.)
 - **6e. The tests above.**
 
 Step 7 then brings textures, samplers, `write_texture` and blending, proven
@@ -630,9 +658,9 @@ What the GL backend must do to match:
   binding point.
 - Vertex inputs are at their locations. Values between the stages are matched
   by name (`rc_var_N`), since GLSL ES 3.00 has no locations for them.
-- On GL 4.6, set `glClipControl` for 0 to 1 depth; the GLSL ES 3.00 shaders
-  remap depth themselves. Neither flips y yet: step 6 makes the GLSL ES 3.00
-  vertex shaders flip it (see [Y down](#y-down-on-gl)).
+- On GL 4.6, set `glClipControl` for 0 to 1 depth and an upper-left origin.
+  The GLSL ES 3.00 vertex shaders remap depth and flip y themselves (see
+  [Y down](#y-down-on-gl)).
 - WGSL's flat interpolation takes the first vertex, and GL's the last:
   `glProvokingVertex` on desktop GL, `WEBGL_provoking_vertex` where WebGL2 has
   it.

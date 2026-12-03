@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en" data-example="@RICHC_EXAMPLE_NAME@">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@RICHC_EXAMPLE_TITLE@</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f4f4f5;
+        --muted: #71717a;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #18181b;
+          --muted: #a1a1aa;
+        }
+      }
+      body {
+        margin: 0;
+        overflow: hidden;
+        background: var(--bg);
+        font: 16px/1.5 system-ui, sans-serif;
+      }
+      /* The canvas fills the window; app.js matches its pixels to that size */
+      #canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      /* Loading and errors, over the canvas */
+      #status {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        margin: 0;
+        padding: 0 16px;
+        color: var(--muted);
+        text-align: center;
+      }
+      #status[hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <p id="status">Loading...</p>
+    <script type="module" src="../example.js"></script>
+  </body>
+</html>

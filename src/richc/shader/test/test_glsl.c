@@ -130,6 +130,8 @@ RC_TEST_STEP(glsl, a_vertex_shader_in_es, fix)
     RC_CHECK_TRUE(holds(code, "gl_Position = rc_result.pos;"));
     RC_CHECK_TRUE(holds(code, "rc_var_0 = rc_result.colour;"));
     RC_CHECK_TRUE(holds(code, "gl_Position.z = 2.0 * gl_Position.z - gl_Position.w;"));
+    RC_CHECK_TRUE(holds(code, "gl_Position.y = -gl_Position.y;"));
+    RC_CHECK_TRUE(holds(code, "gl_PointSize = 1.0;"));
 }
 
 
@@ -137,9 +139,12 @@ RC_TEST_STEP(glsl, a_vertex_shader_in_460, fix)
 {
     rc_str code = glsl(triangle, RC_SHADER_TARGET_GLSL_460, &fix->a);
 
-    // Desktop GL sets clip control instead of remapping depth
+    // Desktop GL sets clip control instead of remapping depth or flipping y, and its points are
+    // one pixel unless a program asks to size them
     RC_CHECK_TRUE(rc_str_starts_with(code, RC_STR("#version 460\n")));
     RC_CHECK_FALSE(rc_str_contains(code, RC_STR("gl_Position.z")));
+    RC_CHECK_FALSE(rc_str_contains(code, RC_STR("gl_Position.y")));
+    RC_CHECK_FALSE(rc_str_contains(code, RC_STR("gl_PointSize")));
     RC_CHECK_FALSE(rc_str_contains(code, RC_STR("precision")));
 }
 

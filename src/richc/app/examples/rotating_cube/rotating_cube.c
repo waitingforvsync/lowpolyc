@@ -7,7 +7,6 @@
 // cube is what update has been given since it started, rather than Date.now(), so it starts from
 // the same angle every time. See ../LICENSE.webgpu-samples.txt.
 
-#include "../example.h"
 #include "cube.h"
 
 #include "richc/app/app.h"
@@ -195,7 +194,7 @@ static void render(void *user, float fraction)
 }
 
 
-int32_t example_run(void)
+static int32_t run(void)
 {
     return rc_app_run(&(rc_app_desc) {
         .title = RC_STR("Rotating cube"),
@@ -204,3 +203,6 @@ int32_t example_run(void)
         .render = render,
     });
 }
+
+
+RC_MAIN(run)

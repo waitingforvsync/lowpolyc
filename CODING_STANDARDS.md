@@ -333,9 +333,11 @@ core. Nothing outside the platform backends knows which target it is running on.
   See [Scalar math](#scalar-math) and [Floating point](#floating-point).
 - MSVC also needs `/Zc:preprocessor` (CMake adds `/std:c17`).
 - The wasm build gathers the web page in `<build>/site`: `lowpoly.wasm` plus
-  `src/lowpoly/web/`. A build with threads makes `lowpoly-threads.wasm`
-  instead, so the two sites can be laid one over the other, and the page loads
-  the threaded one only when it is cross-origin isolated. To try it locally,
+  `src/lowpoly/web/`, and each richc app example's page under
+  `examples/<name>/`. A build with threads makes `lowpoly-threads.wasm` (and
+  `<name>-threads.wasm`) instead, so the two sites can be laid one over the
+  other, and richc's `run.js` loads the threaded one only when the page is
+  cross-origin isolated. To try it locally,
   `tools/serve_site.sh start` serves `build/wasm/site` and
   `build/wasm-threads/site` together, with the headers that isolate the page;
   browsers will not load wasm from `file://`.
@@ -734,7 +736,8 @@ callback is handed the container.
 - Tests run automatically as a post-build step, and a failure fails the build.
   `RICHC_BUILD_TESTS` (on by default natively, and for wasm32 when node is
   found) and `LOWPOLY_BUILD_TESTS` (on by default natively) build and run them; `RICHC_BUILD_APP` (on by default) builds the app layer
-  as well as core, and lowpoly needs it.
+  as well as core, and lowpoly needs it; `RICHC_BUILD_EXAMPLES` (on by
+  default) builds the app layer's examples.
 - richc's tests build natively and for wasm32, where node runs them after the
   build through `tools/run_wasm_tests.mjs`, and
   `tools/run_wasm_tests_chrome.mjs` runs them in headless Chrome, where a

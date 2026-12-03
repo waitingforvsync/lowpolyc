@@ -102,24 +102,42 @@ static VisualID rc_egl_window_visual(const rc_x11_window *w)
 }
 
 
-// The first of count configs with the window's own visual, or the first of all if none has it.
-static EGLConfig rc_egl_config_for_window(EGLDisplay display, const EGLConfig *configs, EGLint count, const rc_x11_window *w)
+// True if config is not multisampled. The GL backend copies its own texture to the window with
+// glBlitFramebuffer, which cannot write to a multisampled framebuffer.
+static bool rc_egl_config_is_single_sampled(EGLDisplay display, EGLConfig config)
 {
-    VisualID visual = rc_egl_window_visual(w);
+    EGLint sample_buffers = 0;
 
-    for (EGLint i = 0; i < count; i++) {
-        if (rc_egl_config_has_visual(display, configs[i], visual)) {
-            return configs[i];
-        }
-    }
-
-    return configs[0];
+    return eglGetConfigAttrib(display, config, EGL_SAMPLE_BUFFERS, &sample_buffers) && sample_buffers == 0;
 }
 
 
-// An 8-bit RGB config for OpenGL ES 3 windows, preferring one with the window's own visual: EGL
-// lists deeper configs first, and a config whose visual differs from the window's may not draw to
-// it. NULL if there is none.
+// The first of count configs that is not multisampled, preferring one with the window's own visual.
+// NULL if every config is multisampled.
+static EGLConfig rc_egl_config_for_window(EGLDisplay display, const EGLConfig *configs, EGLint count, const rc_x11_window *w)
+{
+    VisualID visual = rc_egl_window_visual(w);
+    EGLConfig fallback = NULL;
+
+    for (EGLint i = 0; i < count; i++) {
+        if (!rc_egl_config_is_single_sampled(display, configs[i])) {
+            continue;
+        }
+
+        if (rc_egl_config_has_visual(display, configs[i], visual)) {
+            return configs[i];
+        }
+
+        fallback = fallback ? fallback : configs[i];
+    }
+
+    return fallback;
+}
+
+
+// An 8-bit RGB config for OpenGL ES 3 windows, not multisampled, preferring one with the window's
+// own visual: EGL lists deeper configs first, and a config whose visual differs from the window's
+// may not draw to it. NULL if there is none.
 static EGLConfig rc_egl_config(EGLDisplay display, const rc_x11_window *w)
 {
     const EGLint attributes[] = {

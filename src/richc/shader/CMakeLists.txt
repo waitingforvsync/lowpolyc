@@ -72,10 +72,17 @@ if(RICHC_WASM)
         BUILD_ALWAYS ON
         EXCLUDE_FROM_ALL ON)
     set(RICHC_SHADER_TOOL_TARGET richc_shader_tool_host CACHE INTERNAL "The shader tool's target")
+
+    # Depending on the external project's target only orders the build, so the headers also depend
+    # on the tool's file, to be translated again when a change to the translator rebuilds it
+    set(RICHC_SHADER_TOOL_FILE ${RICHC_SHADER_TOOL} CACHE INTERNAL "The shader tool's file, to depend on")
 else()
     add_subdirectory(tool)
     set(RICHC_SHADER_TOOL $<TARGET_FILE:richc_shader_tool> CACHE INTERNAL "The shader tool")
     set(RICHC_SHADER_TOOL_TARGET richc_shader_tool CACHE INTERNAL "The shader tool's target")
+
+    # Depending on an executable's target depends on its file already
+    set(RICHC_SHADER_TOOL_FILE "" CACHE INTERNAL "The shader tool's file, to depend on")
 endif()
 
 # Translate WGSL files for target. Each becomes a header holding its shader package, which the
@@ -96,7 +103,7 @@ function(rc_add_shaders target)
             OUTPUT ${header}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${directory}
             COMMAND ${RICHC_SHADER_TOOL} ${targets} ${path} ${header}
-            DEPENDS ${path} ${RICHC_SHADER_TOOL_TARGET}
+            DEPENDS ${path} ${RICHC_SHADER_TOOL_TARGET} ${RICHC_SHADER_TOOL_FILE}
             COMMENT "Translating ${file}"
             VERBATIM)
         target_sources(${target} PRIVATE ${header})

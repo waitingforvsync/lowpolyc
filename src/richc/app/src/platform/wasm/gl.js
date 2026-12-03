@@ -2,14 +2,20 @@
 //
 // richc_app's GL on a web page: the WebGL2 context on the canvas, and the GL functions the GL
 // backend imports (gl.h lists them), each forwarded to WebGL2. They are supplied as imports from
-// the module richc, under their GL names.
+// the module richc, under their GL names, with GL's own parameters.
 //
-// C names GL objects by integer ids. Those will index tables of WebGL objects here as the backend
-// starts making them; so far the only framebuffer is the canvas's, id 0.
+// C names GL objects by integer names, and WebGL by objects, so one table holds every object the
+// C side has made, by its name. 0 is no object, as in GL: the canvas's framebuffer, or nothing
+// bound. Pointers index the module's memory; strings in it are UTF-8 with a length.
+
+const GL_COMPILE_STATUS = 0x8B81;
+const GL_LINK_STATUS = 0x8B82;
+const GL_INFO_LOG_LENGTH = 0x8B84;
 
 // Make the context on canvas. Call bind with the instance before the module runs.
 export function createGl(canvas) {
-    // WebGPU's canvas has no depth or stencil buffer and is not multisampled, so neither is ours
+    // WebGPU's canvas has no depth or stencil buffer and is not multisampled, so neither is ours.
+    // Not multisampled matters: the backend copies its own texture to it with blitFramebuffer.
     const gl = canvas.getContext('webgl2', {
         alpha: false,
         antialias: false,
@@ -18,27 +24,167 @@ export function createGl(canvas) {
     });
     let memory = null;
 
+    // WebGL objects by name, and the names freed for reuse. Name 0 is never handed out.
+    const objects = [null];
+    const freeNames = [];
+
+    // A name for object, the next free one.
+    function nameOf(object) {
+        const name = freeNames.length > 0 ? freeNames.pop() : objects.length;
+
+        objects[name] = object;
+        return name;
+    }
+
+    // The object called name, or null for 0. A name never made, or deleted, asserts.
+    function objectOf(name) {
+        const object = objects[name >>> 0];
+
+        console.assert(name === 0 || (object !== undefined && object !== null), 'gl.js: no object called', name);
+        return object ?? null;
+    }
+
+    // Forget the object called name, returning it so it can be deleted. As in GL, deleting 0 or a
+    // name already deleted does nothing, so a name is never freed twice.
+    function freeName(name) {
+        const object = objects[name >>> 0] ?? null;
+
+        if (object !== null) {
+            objects[name] = null;
+            freeNames.push(name);
+        }
+        return object;
+    }
+
+    // Make count objects with make, writing their names to the GLuints at pointer.
+    function generate(count, pointer, make) {
+        const names = new Uint32Array(memory.buffer, pointer >>> 0, count >>> 0);
+
+        for (let i = 0; i < names.length; i++) {
+            names[i] = nameOf(make());
+        }
+    }
+
+    // Delete the count objects whose names are the GLuints at pointer, with remove.
+    function deleteAll(count, pointer, remove) {
+        for (const name of new Uint32Array(memory.buffer, pointer >>> 0, count >>> 0).slice()) {
+            remove(freeName(name));
+        }
+    }
+
+    // The UTF-8 text of length bytes at pointer. Copied first, as TextDecoder refuses a view of
+    // shared memory, which a threaded module's is.
+    function textAt(pointer, length) {
+        return new TextDecoder().decode(new Uint8Array(memory.buffer, pointer >>> 0, length >>> 0).slice());
+    }
+
+    // Write text as UTF-8 into the bufSize bytes at pointer, ended by a 0 and cut short to fit, and
+    // the bytes written, not counting the 0, to the GLsizei at length if it is not null.
+    function writeLog(text, bufSize, length, pointer) {
+        const bytes = new TextEncoder().encode(text);
+        const count = Math.max(0, Math.min(bytes.length, bufSize - 1));
+
+        if (bufSize > 0) {
+            new Uint8Array(memory.buffer, pointer >>> 0, count + 1).set([...bytes.subarray(0, count), 0]);
+        }
+        if (length !== 0) {
+            new Int32Array(memory.buffer, length >>> 0, 1)[0] = count;
+        }
+    }
+
+    // Write value to the GLint at pointer.
+    function writeInt(pointer, value) {
+        new Int32Array(memory.buffer, pointer >>> 0, 1)[0] = value;
+    }
+
+    // A log's GL_INFO_LOG_LENGTH: its UTF-8 bytes and the 0 after them, or 0 if it is empty.
+    function logLength(text) {
+        return text ? new TextEncoder().encode(text).length + 1 : 0;
+    }
+
     const imports = {
         // The context's id, or 0 if the browser has no WebGL2
         gl_context_id: () => (gl ? 1 : 0),
 
-        glBindFramebuffer: (target, framebuffer) => {
-            // Only the canvas's framebuffer exists so far
-            console.assert(framebuffer === 0, 'glBindFramebuffer: no framebuffer', framebuffer);
-            gl.bindFramebuffer(target, null);
+        glAttachShader: (program, shader) => gl.attachShader(objectOf(program), objectOf(shader)),
+        glBindFramebuffer: (target, framebuffer) => gl.bindFramebuffer(target, objectOf(framebuffer)),
+        glBindTexture: (target, texture) => gl.bindTexture(target, objectOf(texture)),
+        glBindVertexArray: (array) => gl.bindVertexArray(objectOf(array)),
+        glBlitFramebuffer: (srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter) => {
+            gl.blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
         },
+        glCheckFramebufferStatus: (target) => gl.checkFramebufferStatus(target),
         glClearBufferfv: (buffer, drawbuffer, value) => {
-            // Copies, as WebGL may refuse a view of shared memory, which a threaded module's is
+            // Copies, as WebGL may refuse a view of shared memory
             gl.clearBufferfv(buffer, drawbuffer, new Float32Array(memory.buffer, value >>> 0, 4).slice());
         },
         glColorMask: (red, green, blue, alpha) => {
             gl.colorMask(red !== 0, green !== 0, blue !== 0, alpha !== 0);
         },
+        glCompileShader: (shader) => gl.compileShader(objectOf(shader)),
+        glCreateProgram: () => nameOf(gl.createProgram()),
+        glCreateShader: (type) => nameOf(gl.createShader(type)),
+        glCullFace: (mode) => gl.cullFace(mode),
+        glDeleteProgram: (program) => gl.deleteProgram(freeName(program)),
+        glDeleteShader: (shader) => gl.deleteShader(freeName(shader)),
+        glDeleteTextures: (count, textures) => deleteAll(count, textures, (texture) => gl.deleteTexture(texture)),
+        glDeleteVertexArrays: (count, arrays) => deleteAll(count, arrays, (array) => gl.deleteVertexArray(array)),
+        glDetachShader: (program, shader) => gl.detachShader(objectOf(program), objectOf(shader)),
         glDisable: (cap) => gl.disable(cap),
+        glDrawArraysInstanced: (mode, first, count, instanceCount) => {
+            gl.drawArraysInstanced(mode, first, count, instanceCount);
+        },
+        glEnable: (cap) => gl.enable(cap),
+        glFramebufferTexture2D: (target, attachment, textarget, texture, level) => {
+            gl.framebufferTexture2D(target, attachment, textarget, objectOf(texture), level);
+        },
+        glFrontFace: (mode) => gl.frontFace(mode),
+        glGenFramebuffers: (count, framebuffers) => generate(count, framebuffers, () => gl.createFramebuffer()),
+        glGenTextures: (count, textures) => generate(count, textures, () => gl.createTexture()),
+        glGenVertexArrays: (count, arrays) => generate(count, arrays, () => gl.createVertexArray()),
         glGetError: () => gl.getError(),
+        glGetProgramInfoLog: (program, bufSize, length, infoLog) => {
+            writeLog(gl.getProgramInfoLog(objectOf(program)) ?? '', bufSize, length, infoLog);
+        },
+        glGetProgramiv: (program, pname, params) => {
+            const p = objectOf(program);
+
+            console.assert(pname === GL_LINK_STATUS || pname === GL_INFO_LOG_LENGTH, 'glGetProgramiv: pname', pname);
+            writeInt(params, pname === GL_LINK_STATUS ? Number(gl.getProgramParameter(p, pname)) :
+                logLength(gl.getProgramInfoLog(p)));
+        },
+        glGetShaderInfoLog: (shader, bufSize, length, infoLog) => {
+            writeLog(gl.getShaderInfoLog(objectOf(shader)) ?? '', bufSize, length, infoLog);
+        },
+        glGetShaderiv: (shader, pname, params) => {
+            const s = objectOf(shader);
+
+            console.assert(pname === GL_COMPILE_STATUS || pname === GL_INFO_LOG_LENGTH, 'glGetShaderiv: pname', pname);
+            writeInt(params, pname === GL_COMPILE_STATUS ? Number(gl.getShaderParameter(s, pname)) :
+                logLength(gl.getShaderInfoLog(s)));
+        },
         glInvalidateFramebuffer: (target, count, attachments) => {
             gl.invalidateFramebuffer(target, Array.from(new Uint32Array(memory.buffer, attachments >>> 0, count >>> 0)));
         },
+        glLinkProgram: (program) => gl.linkProgram(objectOf(program)),
+        glShaderSource: (shader, count, strings, lengths) => {
+            // Every caller passes lengths, as our strings have no terminator
+            console.assert(lengths !== 0, 'glShaderSource: no lengths');
+
+            const pointers = new Uint32Array(memory.buffer, strings >>> 0, count >>> 0);
+            const sizes = new Int32Array(memory.buffer, lengths >>> 0, count >>> 0);
+            let source = '';
+
+            for (let i = 0; i < pointers.length; i++) {
+                source += textAt(pointers[i], sizes[i]);
+            }
+            gl.shaderSource(objectOf(shader), source);
+        },
+        glTexStorage2D: (target, levels, internalFormat, width, height) => {
+            gl.texStorage2D(target, levels, internalFormat, width, height);
+        },
+        glUseProgram: (program) => gl.useProgram(objectOf(program)),
+        glViewport: (x, y, width, height) => gl.viewport(x, y, width, height),
     };
 
     return {

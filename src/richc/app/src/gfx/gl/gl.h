@@ -18,10 +18,12 @@
 
 typedef uint32_t GLenum;
 typedef uint32_t GLuint;
+typedef uint32_t GLbitfield;
 typedef int32_t GLint;
 typedef int32_t GLsizei;
 typedef uint8_t GLboolean;
 typedef float GLfloat;
+typedef char GLchar;
 
 // ---- constants ----
 
@@ -29,20 +31,78 @@ typedef float GLfloat;
 #define GL_TRUE 1
 #define GL_NO_ERROR 0
 
+#define GL_POINTS 0x0000
+#define GL_LINES 0x0001
+#define GL_LINE_STRIP 0x0003
+#define GL_TRIANGLES 0x0004
+#define GL_TRIANGLE_STRIP 0x0005
+
+#define GL_FRONT 0x0404
+#define GL_BACK 0x0405
+#define GL_CW 0x0900
+#define GL_CCW 0x0901
+#define GL_CULL_FACE 0x0B44
+#define GL_DITHER 0x0BD0
 #define GL_SCISSOR_TEST 0x0C11
+#define GL_TEXTURE_2D 0x0DE1
+#define GL_NEAREST 0x2600
+
+#define GL_COLOR_BUFFER_BIT 0x00004000
 #define GL_COLOR 0x1800
+#define GL_RGBA8 0x8058
+
+#define GL_FRAGMENT_SHADER 0x8B30
+#define GL_VERTEX_SHADER 0x8B31
+#define GL_COMPILE_STATUS 0x8B81
+#define GL_LINK_STATUS 0x8B82
+#define GL_INFO_LOG_LENGTH 0x8B84
+
+#define GL_READ_FRAMEBUFFER 0x8CA8
 #define GL_DRAW_FRAMEBUFFER 0x8CA9
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#define GL_COLOR_ATTACHMENT0 0x8CE0
 
 // ---- functions ----
 
 // Each function as X(return type, name, parameters).
 #define RC_GL_FUNCTIONS(X) \
+    X(void, glAttachShader, (GLuint program, GLuint shader)) \
     X(void, glBindFramebuffer, (GLenum target, GLuint framebuffer)) \
+    X(void, glBindTexture, (GLenum target, GLuint texture)) \
+    X(void, glBindVertexArray, (GLuint array)) \
+    X(void, glBlitFramebuffer, (GLint src_x0, GLint src_y0, GLint src_x1, GLint src_y1, GLint dst_x0, GLint dst_y0, \
+                                GLint dst_x1, GLint dst_y1, GLbitfield mask, GLenum filter)) \
+    X(GLenum, glCheckFramebufferStatus, (GLenum target)) \
     X(void, glClearBufferfv, (GLenum buffer, GLint drawbuffer, const GLfloat *value)) \
     X(void, glColorMask, (GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha)) \
+    X(void, glCompileShader, (GLuint shader)) \
+    X(GLuint, glCreateProgram, (void)) \
+    X(GLuint, glCreateShader, (GLenum type)) \
+    X(void, glCullFace, (GLenum mode)) \
+    X(void, glDeleteProgram, (GLuint program)) \
+    X(void, glDeleteShader, (GLuint shader)) \
+    X(void, glDeleteTextures, (GLsizei n, const GLuint *textures)) \
+    X(void, glDeleteVertexArrays, (GLsizei n, const GLuint *arrays)) \
+    X(void, glDetachShader, (GLuint program, GLuint shader)) \
     X(void, glDisable, (GLenum cap)) \
+    X(void, glDrawArraysInstanced, (GLenum mode, GLint first, GLsizei count, GLsizei instance_count)) \
+    X(void, glEnable, (GLenum cap)) \
+    X(void, glFramebufferTexture2D, (GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level)) \
+    X(void, glFrontFace, (GLenum mode)) \
+    X(void, glGenFramebuffers, (GLsizei n, GLuint *framebuffers)) \
+    X(void, glGenTextures, (GLsizei n, GLuint *textures)) \
+    X(void, glGenVertexArrays, (GLsizei n, GLuint *arrays)) \
     X(GLenum, glGetError, (void)) \
-    X(void, glInvalidateFramebuffer, (GLenum target, GLsizei num_attachments, const GLenum *attachments))
+    X(void, glGetProgramInfoLog, (GLuint program, GLsizei buf_size, GLsizei *length, GLchar *info_log)) \
+    X(void, glGetProgramiv, (GLuint program, GLenum pname, GLint *params)) \
+    X(void, glGetShaderInfoLog, (GLuint shader, GLsizei buf_size, GLsizei *length, GLchar *info_log)) \
+    X(void, glGetShaderiv, (GLuint shader, GLenum pname, GLint *params)) \
+    X(void, glInvalidateFramebuffer, (GLenum target, GLsizei num_attachments, const GLenum *attachments)) \
+    X(void, glLinkProgram, (GLuint program)) \
+    X(void, glShaderSource, (GLuint shader, GLsizei count, const GLchar *const *string, const GLint *length)) \
+    X(void, glTexStorage2D, (GLenum target, GLsizei levels, GLenum internal_format, GLsizei width, GLsizei height)) \
+    X(void, glUseProgram, (GLuint program)) \
+    X(void, glViewport, (GLint x, GLint y, GLsizei width, GLsizei height))
 
 #if defined(__wasm__)
 

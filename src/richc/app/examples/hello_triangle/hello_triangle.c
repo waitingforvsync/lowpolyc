@@ -4,8 +4,6 @@
 // in C: a red triangle on a cleared surface. It follows the sample's main.ts line for line; see
 // ../LICENSE.webgpu-samples.txt.
 
-#include "../example.h"
-
 #include "richc/app/app.h"
 #include "richc/gfx/gfx.h"
 
@@ -66,7 +64,7 @@ static void render(void *user, float fraction)
 }
 
 
-int32_t example_run(void)
+static int32_t run(void)
 {
     return rc_app_run(&(rc_app_desc) {
         .title = RC_STR("Hello triangle"),
@@ -74,3 +72,6 @@ int32_t example_run(void)
         .render = render,
     });
 }
+
+
+RC_MAIN(run)

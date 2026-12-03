@@ -39,7 +39,8 @@ if(RICHC_WASM)
     # its site, under richc/.
     set_property(TARGET richc_app PROPERTY RICHC_WEB_FILES
         ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/wasm/app.js
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/wasm/gl.js)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/wasm/gl.js
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/wasm/run.js)
 elseif(UNIX AND NOT APPLE)
     find_package(X11 REQUIRED)
 
@@ -67,4 +68,9 @@ endif()
 
 if(RICHC_BUILD_TESTS)
     add_subdirectory(test)
+endif()
+
+option(RICHC_BUILD_EXAMPLES "Build the richc app examples" ON)
+if(RICHC_BUILD_EXAMPLES)
+    add_subdirectory(examples)
 endif()
