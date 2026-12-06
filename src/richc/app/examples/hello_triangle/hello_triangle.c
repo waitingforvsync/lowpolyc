@@ -39,9 +39,10 @@ static void init(void *user)
 }
 
 
-static void render(void *user, float fraction)
+static void render(void *user, rc_vec2i size, float fraction)
 {
     (void)user;
+    (void)size;
     (void)fraction;
 
     rc_gfx_command_encoder command_encoder = rc_gfx_command_encoder_make();

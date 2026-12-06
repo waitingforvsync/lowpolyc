@@ -179,6 +179,10 @@ What lowpoly needs next sets the order. Likely:
   the command line natively, and the page URL's parameters in the browser.
   lowpoly's entry points (`native/main.c`, `wasm/main.c`) move to `RC_MAIN`
   then, as its native one needs `--test`.
+- Timers, for what wakes on its own (a caret's blink): an app starts one, and
+  its callback runs when it fires, between frames, and brings a render as
+  input does. The loop then says how long until the next is due, natively a
+  timed wait on the connection, and on wasm a `setTimeout`.
 
 ## Text
 
@@ -343,19 +347,26 @@ The browser's model, everywhere:
 ```c
 typedef struct rc_app_desc {
     rc_str title;
-    uint32_t width;
-    uint32_t height;
+    rc_vec2i size;
+    rc_vec2i min_size;
     void *user;
     uint64_t update_interval;   // ns: 0 runs update once before each render
 
     void (*init)(void *user);
-    void (*event)(void *user, const rc_app_event *event);
-    uint64_t (*update)(void *user, uint64_t elapsed);  // returns how long it can sleep
-    void (*render)(void *user, float fraction);        // presented when it returns
+    void (*resize)(void *user, rc_vec2i size);         // once per frame, if the size changed
+    rc_app_next (*update)(void *user, uint64_t elapsed);  // the next refresh, or an event
+    void (*render)(void *user, rc_vec2i size, float fraction);  // presented when it returns
     void (*deinit)(void *user);
+
+    // A callback per kind of input, as the old richc had: key_down, key_up, key_repeat,
+    // char_typed, mouse_down, mouse_up, mouse_move, mouse_wheel, mouse_enter, mouse_leave,
+    // focus_gained, focus_lost, shown and hidden
 } rc_app_desc;
 
-#define RC_APP_UNTIL_EVENT UINT64_MAX
+typedef enum rc_app_next {
+    RC_APP_NEXT_REFRESH = 0,  // another frame at the next refresh
+    RC_APP_NEXT_EVENT         // sleep until an event
+} rc_app_next;
 
 // The window's size in pixels: the canvas's on wasm.
 rc_vec2i rc_app_size(void);
@@ -369,41 +380,72 @@ void rc_app_quit(int32_t status);
   which copies the surface texture to the window flipped; natively it then
   calls `eglSwapBuffers`, which waits for the display, and on wasm the browser
   presents when the animation frame callback returns.
-- **Nothing asks for a render.** Each update returns how long the app can
-  sleep if nothing happens: 0 renders again at the next refresh (a game, the
-  samples, or an editor while something scrolls), a time wakes it then (a
-  caret's next blink), and `RC_APP_UNTIL_EVENT` sleeps until an event (an
-  idle editor). With no `update`, render runs at every refresh. An event, or
-  the window being shown or resized, always brings an update and a render at
-  the next refresh; several before one refresh share it. Windows and macOS
-  hold up the loop during a resize and only ask for paint, which the platform
-  turns into a render the same way.
-- **`render` is pure with respect to the app's state.** It draws what `event`
-  and `update` left and changes nothing they read: it may run several times
-  between updates, or be skipped while hidden, and only update decides when to
-  wake, so nothing would show a change it made. What it keeps (uniform buffers
-  it writes, a depth texture for the window's size, text's vertex buffers) is
-  a cache of what it draws. Documented, not enforced: render's `user` is not
-  `const`, as apps keep their gfx objects in the same state.
+- **Nothing asks for a render.** Each update says what comes next if nothing
+  happens: `RC_APP_NEXT_REFRESH` renders again at the next refresh (a game,
+  the samples, or an editor while something scrolls), and `RC_APP_NEXT_EVENT`
+  sleeps until an event (an idle editor). With no `update`, render runs at
+  every refresh. Input the app has a callback for, or the window being shown
+  or resized, brings a frame at the next refresh (a render, and in lockstep
+  an update); several before one refresh share it. Windows and macOS hold up the loop during a resize and only ask
+  for paint, which the platform turns into a frame the same way. There are no
+  timed sleeps: what wakes on its own (a caret's blink) will be a timer, an
+  event with a callback of its own (see After milestone 1).
+- **Renders never come faster than the display refreshes.** On wasm,
+  animation frames pace them, and each fits the canvas before drawing, so a
+  resize while animating draws once a refresh, at the new size; the
+  ResizeObserver draws only a canvas resized while the app sleeps. Natively,
+  `eglSwapBuffers` waits for vsync,
+  which held a steady 60 a second with 1000 mouse moves a second coming in;
+  the only slack is a few frames back to back as activity starts after
+  idling, while Mesa's queue of swaps fills (the shortest gap measured was
+  1.9 ms). Knowing the refresh rate natively would need XRandR or the Present
+  extension, which we do without; several monitors at different rates are
+  out of scope. The event queue is read only as far as it stood when the
+  frame began, so a stream of input cannot starve rendering. A frame that
+  presents nothing holds the next back for a refresh at 60 Hz, however much
+  input comes. Where presenting doesn't wait at all (Xvfb, or a driver
+  ignoring the swap interval), the loop still spins.
+- **A frame is `resize`, the updates, then `render`.** `resize` runs at the
+  start of the first frame and of each frame whose size differs from the last,
+  so however often the size changes between frames, it runs once, just before
+  the render it is for. What depends on the size (a depth texture, a
+  projection) is made there. Natively a resize, or the window manager's sync
+  request, brings a frame at once, so the window is drawn at its new size as
+  it changes.
+- **Input has a callback per kind**, called as it comes, between frames. The
+  platforms pass a private event struct to `loop.c`, which calls the callback
+  for its type, so the rules are in one place. Input brings a render only if
+  the app has a callback for it, so an idle app stays idle as the mouse passes
+  over it; being shown always brings one.
+- **`render` is pure with respect to the app's state.** It draws what the
+  input callbacks, `resize` and `update` left and changes nothing they read:
+  it may run several times between updates, or be skipped while hidden, and
+  only update decides when to wake, so nothing would show a change it made.
+  What it keeps (uniform buffers it writes, text's vertex buffers) is a cache
+  of what it draws; what depends on the window's size is made in `resize`.
+  Documented, not enforced: render's `user` is not `const`, as apps keep their
+  gfx objects in the same state.
 - **`update` runs in one of two ways.** With `update_interval` 0 (lockstep), it
   runs once just before each render, given the time since the last update,
   and render's `fraction` is 1. Otherwise it runs at fixed steps of
   `update_interval`, as many as are due before each render, and `fraction` is
   the time since the last step over the interval, for drawing
-  `lerp(previous, current, fraction)`. Sleeping is the same in both: while it
-  sleeps, the loop waits for an event or the time update asked for (a timed
-  wait natively, a timer on wasm), and on waking the steps catch up. Browsers
-  slow timers in background tabs, and stop animation frames.
+  `lerp(previous, current, fraction)`. At fixed steps, the last step's
+  answer stands.
   - One update runs before the first render, so render never sees state no
-    update has set. In lockstep its `elapsed` is 0.
+    update has set: in lockstep its `elapsed` is 0, and at fixed steps it is
+    one step, drawn with `fraction` 0.
+  - Waking from a sleep until an event starts over the same way, so the time
+    asleep is never updated. At fixed steps it is a pause: nothing is left
+    over from before, and the waking frame's one step can unpause it (a game's
+    pause menu costs no renders). Without that one step, a frame within a step
+    would run no update, and nothing could say to wake.
   - Updates never cover more than `RC_APP_MAX_CATCH_UP` (a quarter of a
-    second) at once beyond the sleep the last update asked for, so a caret
-    asking to wake in 530 ms is given all 530 ms, and a little more if the
-    wake comes late. After a stall (a hidden page, a laptop asleep, a
-    debugger, or a sleep until an event), fixed steps drop the rest, and
-    lockstep's `elapsed` is capped.
-- **gfx is used only in `init`, `render` and `deinit`.** A render thread
-  (later) runs those three on it, with `event` and `update` on the main thread;
+    second) at once. After a stall (a hidden page, a laptop asleep, a
+    debugger), fixed steps drop the rest, and lockstep's `elapsed` is
+    capped.
+- **gfx is used only in `init`, `resize`, `render` and `deinit`.** A render
+  thread (later) runs those on it, with input and `update` on the main thread;
   `init` and `deinit` run while nothing else does. The app hands state from
   update to render itself. `rc_app_size` and `rc_app_quit` may be called from
   any callback, so they will be thread-safe.
@@ -412,8 +454,8 @@ void rc_app_quit(int32_t status);
   `rc_gfx_deinit` does nothing without a device, and natively `rc_app_run`
   returns the status.
 - **The surface follows the window's size by itself**, as a canvas's texture
-  does, so gfx needs no resize event. `rc_app_size()` stands in for
-  `canvas.width` and `canvas.height`.
+  does, so gfx needs no resize event. `render`'s size, or `rc_app_size()`,
+  stands in for `canvas.width` and `canvas.height`.
 - **The timing is shared code**, a private `loop.c` that each platform drives
   with the clock and the events it sees, so the platforms differ only in how
   they wait. Its unit tests need no window.
@@ -601,7 +643,8 @@ Each followed by an adversarial review.
 - **6a. The headers and the samples.** `app.h` and `gfx.h` for step 6, and both
   samples written against them, reviewed together before anything is built
   behind them.
-- **6b. The frame loop, globals and depth.** `update` and its sleeps,
+- **6b. The frame loop, globals and depth.** `update` and its sleeps (timed
+  sleeps since dropped for timers, later),
   `render` and its fraction, fixed steps, `rc_app_size` and `rc_app_quit`,
   natively and on wasm; gfx's device, queue and surface made global;
   `editor.c` sleeping until an event. In core, `rc_inf_f32()` and the
@@ -700,7 +743,7 @@ Still to do:
 ## Open questions
 
 1. **A render thread.** Step 6 fixes the rule that makes one possible (gfx is
-   used only in init, render and deinit); still open is how update hands its
-   state to render, and whether richc helps with that.
+   used only in init, resize, render and deinit); still open is how update
+   hands its state to render, and whether richc helps with that.
 2. **High-DPI.** Whether window sizes are in pixels or in points, and how the
    render callback learns the scale.

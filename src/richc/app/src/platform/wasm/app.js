@@ -5,7 +5,7 @@
 // supplied from the module richc.
 //
 // The C side decides when frames are due, and asks for each with app_schedule_frame: at the next
-// animation frame, after a timer, or not until an event. So an idle app costs nothing.
+// animation frame, or not until an event. So an idle app costs nothing.
 
 // Scancodes (richc/app/keys.h, USB HID usages) by KeyboardEvent.code, which names a key's
 // position whatever the layout, as scancodes do. The X11 platform has the same table by evdev code.
@@ -42,10 +42,27 @@ const pageKeys = new Set([
     'PageUp', 'PageDown', 'Home', 'End', 'Slash', 'Quote',
 ]);
 
-// rc_app_event_type values (richc/app/app.h)
+// rc_app_event_type values (richc_app's private src/loop.h)
 const KEY_DOWN = 1;
 const KEY_UP = 2;
 const KEY_REPEAT = 3;
+const MOUSE_DOWN = 5;
+const MOUSE_UP = 6;
+const MOUSE_MOVE = 7;
+const MOUSE_ENTER = 9;
+const MOUSE_LEAVE = 10;
+const FOCUS_GAINED = 11;
+const FOCUS_LOST = 12;
+const SHOWN = 13;
+const HIDDEN = 14;
+
+// rc_mouse_button values (richc/app/app.h), by MouseEvent.button: left, middle, right, back and
+// forward; and each button's bit in MouseEvent.buttons
+const mouseButtons = [1, 3, 2, 4, 5];
+const mouseButtonBits = [1, 4, 2, 8, 16];
+
+// How many of each WheelEvent.deltaMode (pixels, lines, pages) make about one click of a wheel
+const wheelClick = [100, 3, 1];
 
 // rc_modifier bits (richc/app/keys.h)
 const MODIFIER_SHIFT = 1;
@@ -199,7 +216,8 @@ function listenToKeys(exports, currentLayoutMap) {
     });
 
     // Keys released while the page cannot see them would otherwise stay down. There is no event to
-    // read the modifiers from, so the locks stay as they were and nothing is held.
+    // read the modifiers from, so the locks stay as they were and nothing is held. Then the module
+    // hears the page lost the keyboard.
     window.addEventListener('blur', () => {
         const locks = lastModifiers & (MODIFIER_CAPS_LOCK | MODIFIER_NUM_LOCK);
         for (const [code, char] of held) {
@@ -207,34 +225,101 @@ function listenToKeys(exports, currentLayoutMap) {
         }
 
         held.clear();
+        exports.rc_wasm_window(FOCUS_LOST);
     });
+    window.addEventListener('focus', () => exports.rc_wasm_window(FOCUS_GAINED));
 }
 
-// The frames the module asks for: schedule(delay) calls frame at the first animation frame at
-// least delay nanoseconds away, instead of any asked for before, or at none if delay is infinite.
+// Send the module mouse events over canvas, with positions in its pixels. While a button is down
+// the canvas keeps the pointer, so a drag goes on reporting outside it, as a window does natively.
+// Pointer events give a button pressed or released while another is held as a pointermove with
+// its button set, so those are a mouse down or up; and a cancelled pointer (a touch taken over by
+// the browser) lets go of every button still down.
+function listenToMouse(exports, canvas) {
+    const { rc_wasm_mouse, rc_wasm_wheel } = exports;
+
+    // The MouseEvent.button numbers the module has been told are down
+    const held = new Set();
+
+    const send = (type, event, button) => {
+        const rect = canvas.getBoundingClientRect();
+        const x = Math.floor((event.clientX - rect.left) * canvas.width / rect.width);
+        const y = Math.floor((event.clientY - rect.top) * canvas.height / rect.height);
+
+        rc_wasm_mouse(type, mouseButtons[button] ?? 0, x, y, modifiersOf(event));
+    };
+
+    const press = (event) => {
+        if (mouseButtons[event.button] !== undefined && !held.has(event.button)) {
+            held.add(event.button);
+            send(MOUSE_DOWN, event, event.button);
+        }
+    };
+
+    const release = (event, button) => {
+        if (held.delete(button)) {
+            send(MOUSE_UP, event, button);
+        }
+    };
+
+    // A button that changed, as part of a move, went down if it is now held
+    const change = (event) => {
+        if ((event.buttons & mouseButtonBits[event.button]) !== 0) {
+            press(event);
+        }
+        else {
+            release(event, event.button);
+        }
+    };
+
+    canvas.addEventListener('pointerdown', (event) => {
+        canvas.setPointerCapture(event.pointerId);
+        press(event);
+    });
+    canvas.addEventListener('pointerup', (event) => release(event, event.button));
+    canvas.addEventListener('pointercancel', (event) => {
+        for (const button of [...held]) {
+            release(event, button);
+        }
+    });
+    canvas.addEventListener('pointermove', (event) => {
+        if (event.button >= 0) {
+            change(event);
+        }
+
+        send(MOUSE_MOVE, event, -1);
+    });
+    canvas.addEventListener('pointerenter', (event) => send(MOUSE_ENTER, event, -1));
+    canvas.addEventListener('pointerleave', (event) => send(MOUSE_LEAVE, event, -1));
+
+    // The right button is the app's, not the browser's menu, and the wheel is the app's, not for
+    // scrolling the page
+    canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+    canvas.addEventListener('wheel', (event) => {
+        const click = wheelClick[event.deltaMode] ?? 1;
+
+        event.preventDefault();
+        rc_wasm_wheel(event.deltaX / click, event.deltaY / click, modifiersOf(event));
+    }, { passive: false });
+}
+
+// Tell the module when the page is shown or hidden, starting with how it is now, and whether it
+// has the keyboard now.
+function watchVisibility(exports) {
+    const send = () => exports.rc_wasm_window(document.visibilityState === 'visible' ? SHOWN : HIDDEN);
+
+    send();
+    document.addEventListener('visibilitychange', send);
+    if (document.hasFocus()) {
+        exports.rc_wasm_window(FOCUS_GAINED);
+    }
+}
+
+// The frames the module asks for: schedule(due) calls frame at the next animation frame if due,
+// or cancels the one asked for before if not.
 function frameScheduler() {
     let frame = null;
     let animationFrame = null;
-    let timer = null;
-
-    const cancel = () => {
-        if (animationFrame !== null) {
-            cancelAnimationFrame(animationFrame);
-            animationFrame = null;
-        }
-
-        if (timer !== null) {
-            clearTimeout(timer);
-            timer = null;
-        }
-    };
-
-    const requestFrame = () => {
-        animationFrame = requestAnimationFrame(() => {
-            animationFrame = null;
-            frame();
-        });
-    };
 
     return {
         // Give it the function to call, before anything is scheduled.
@@ -242,27 +327,19 @@ function frameScheduler() {
             frame = callback;
         },
 
-        schedule(delay) {
-            // Already coming at the next animation frame
-            if (delay <= 0 && animationFrame !== null) {
-                return;
+        schedule(due) {
+            if (!due && animationFrame !== null) {
+                cancelAnimationFrame(animationFrame);
+                animationFrame = null;
             }
 
-            cancel();
-            if (delay === Infinity) {
-                return;
+            // Asked for again, it is already coming
+            if (due && animationFrame === null) {
+                animationFrame = requestAnimationFrame(() => {
+                    animationFrame = null;
+                    frame();
+                });
             }
-
-            if (delay <= 0) {
-                requestFrame();
-                return;
-            }
-
-            // Timers take whole milliseconds, up to 2^31 - 1 of them
-            timer = setTimeout(() => {
-                timer = null;
-                requestFrame();
-            }, Math.min(Math.ceil(delay / 1e6), 0x7fffffff));
         },
     };
 }
@@ -298,7 +375,7 @@ export function createApp(canvas) {
         app_set_title: (data, len) => {
             document.title = text(data, len);
         },
-        app_schedule_frame: (delay) => frames.schedule(delay),
+        app_schedule_frame: (due) => frames.schedule(due !== 0),
         app_canvas_width: () => canvas.width,
         app_canvas_height: () => canvas.height,
     };
@@ -307,19 +384,23 @@ export function createApp(canvas) {
         imports,
 
         // Give the imports the instance's memory, which pointers index, and its frame function.
+        // An animation frame fits the canvas first, so a frame during a resize draws once, at the
+        // new size, and the ResizeObserver that follows finds nothing to do.
         bind(instance) {
             memory = instance.exports.memory;
-            frames.bind(instance.exports.rc_wasm_frame);
+            frames.bind(() => (fit() ? instance.exports.rc_wasm_resize() : instance.exports.rc_wasm_frame()));
         },
 
-        // Start following the canvas's size and the keyboard.
+        // Start following the canvas's size, the page's visibility, the keyboard and the mouse.
         run(instance) {
             new ResizeObserver(() => {
                 if (fit()) {
                     instance.exports.rc_wasm_resize();
                 }
             }).observe(canvas);
+            watchVisibility(instance.exports);
             listenToKeys(instance.exports, watchLayoutMap());
+            listenToMouse(instance.exports, canvas);
         },
     };
 }

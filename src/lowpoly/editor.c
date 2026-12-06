@@ -43,27 +43,29 @@ static void editor_init(void *user)
 
 
 // Space swaps the clear colour, which the render that follows shows.
-static void editor_event(void *user, const rc_app_event *event)
+static void editor_key_down(void *user, rc_scancode scancode, rc_key key, uint8_t modifiers)
 {
     editor *ed = user;
 
-    if (event->type == RC_APP_EVENT_TYPE_KEY_DOWN && event->scancode == RC_SCANCODE_SPACE) {
+    (void)key;
+    (void)modifiers;
+    if (scancode == RC_SCANCODE_SPACE) {
         ed->alt_colour = !ed->alt_colour;
     }
 }
 
 
 // Nothing moves on its own, so sleep until the next event.
-static uint64_t editor_update(void *user, uint64_t elapsed)
+static rc_app_next editor_update(void *user, uint64_t elapsed)
 {
     (void)user;
     (void)elapsed;
-    return RC_APP_UNTIL_EVENT;
+    return RC_APP_NEXT_EVENT;
 }
 
 
-// Clear the window. It is drawn only after an event, or when it is shown or resized.
-static void editor_render(void *user, float fraction)
+// Clear the window. It is drawn only after input, or when it is shown or resized.
+static void editor_render(void *user, rc_vec2i size, float fraction)
 {
     const editor *ed = user;
     rc_gfx_command_encoder encoder = rc_gfx_command_encoder_make();
@@ -75,6 +77,7 @@ static void editor_render(void *user, float fraction)
         }}
     });
 
+    (void)size;
     (void)fraction;
     rc_gfx_render_pass_end(pass);
     rc_gfx_queue_submit(rc_gfx_command_encoder_finish(encoder));
@@ -88,9 +91,9 @@ int32_t editor_run(void)
         .size = {.x = 1280, .y = 720},
         .user = &the_editor,
         .init = editor_init,
-        .event = editor_event,
         .update = editor_update,
-        .render = editor_render
+        .render = editor_render,
+        .key_down = editor_key_down
     });
 }
 
@@ -103,24 +106,20 @@ int32_t editor_run(void)
 RC_TEST(editor, space_toggles_colour)
 {
     editor ed = {0};
-    rc_app_event space = {.type = RC_APP_EVENT_TYPE_KEY_DOWN, .scancode = RC_SCANCODE_SPACE};
     rc_gfx_color first = editor_clear_colour(&ed);
 
-    editor_event(&ed, &space);
+    editor_key_down(&ed, RC_SCANCODE_SPACE, RC_KEY_SPACE, 0);
     RC_CHECK(editor_clear_colour(&ed).b, !=, first.b);
-    editor_event(&ed, &space);
+    editor_key_down(&ed, RC_SCANCODE_SPACE, RC_KEY_SPACE, 0);
     RC_CHECK(editor_clear_colour(&ed).b, ==, first.b);
 }
 
 
-RC_TEST(editor, other_events_leave_colour)
+RC_TEST(editor, other_keys_leave_colour)
 {
     editor ed = {0};
-    rc_app_event release = {.type = RC_APP_EVENT_TYPE_KEY_UP, .scancode = RC_SCANCODE_SPACE};
-    rc_app_event other = {.type = RC_APP_EVENT_TYPE_KEY_DOWN, .scancode = RC_SCANCODE_NONE};
 
-    editor_event(&ed, &release);
-    editor_event(&ed, &other);
+    editor_key_down(&ed, RC_SCANCODE_A, (rc_key)'a', 0);
     RC_CHECK_FALSE(ed.alt_colour);
 }
 

@@ -2,10 +2,10 @@
 //
 // WebGPU's rotatingCube sample (https://webgpu.github.io/webgpu-samples/?sample=rotatingCube) in
 // C: a cube coloured by its positions, turning, with backface culling and a depth test. It follows
-// the sample's main.ts, with two changes: the depth texture and the projection are made again
-// when the window changes size, which the sample's canvas never does; and the time that turns the
-// cube is what update has been given since it started, rather than Date.now(), so it starts from
-// the same angle every time. See ../LICENSE.webgpu-samples.txt.
+// the sample's main.ts, with two changes: the depth texture and the projection are made in resize,
+// so again whenever the window changes size, which the sample's canvas never does; and the time
+// that turns the cube is what update has been given since it started, rather than Date.now(), so
+// it starts from the same angle every time. See ../LICENSE.webgpu-samples.txt.
 
 #include "cube.h"
 
@@ -27,19 +27,14 @@ static rc_gfx_texture depth_texture;
 static rc_gfx_buffer uniform_buffer;
 static rc_gfx_bind_group uniform_bind_group;
 static rc_gfx_render_pass_desc render_pass_descriptor;
-static rc_vec2i depth_size;
 static rc_mat44f projection_matrix;
 static double now;  // seconds
 
 
-// A depth texture and a projection for the window's size, if they are not for it already.
-static void fit_to_window(void)
+// A depth texture and a projection for the window's new size.
+static void resize(void *user, rc_vec2i size)
 {
-    rc_vec2i size = rc_app_size();
-
-    if (rc_vec2i_is_equal(size, depth_size)) {
-        return;
-    }
+    (void)user;
 
     if (!rc_gfx_texture_is_none(depth_texture)) {
         rc_gfx_texture_release(depth_texture);
@@ -51,7 +46,6 @@ static void fit_to_window(void)
         .usage = RC_GFX_TEXTURE_USAGE_RENDER_ATTACHMENT,
     });
     render_pass_descriptor.depth_stencil_attachment.view = rc_gfx_texture_view_make(depth_texture, NULL);
-    depth_size = size;
 
     float aspect = (float)size.x / (float)size.y;
     projection_matrix = rc_mat44f_make_perspective((2.0f * rc_pi_f32()) / 5.0f, aspect, 1.0f, 100.0f);
@@ -140,7 +134,7 @@ static void init(void *user)
             .store_op = RC_GFX_STORE_OP_STORE,
         }},
         .depth_stencil_attachment = {
-            // .view is assigned by fit_to_window
+            // .view is assigned by resize
 
             .depth_clear_value = 1.0f,
             .depth_load_op = RC_GFX_LOAD_OP_CLEAR,
@@ -160,19 +154,19 @@ static rc_mat44f get_transformation_matrix(void)
 
 
 // Turn the cube, and render again at the next refresh.
-static uint64_t update(void *user, uint64_t elapsed)
+static rc_app_next update(void *user, uint64_t elapsed)
 {
     (void)user;
     now += (double)elapsed / 1e9;
-    return 0;
+    return RC_APP_NEXT_REFRESH;
 }
 
 
-static void render(void *user, float fraction)
+static void render(void *user, rc_vec2i size, float fraction)
 {
     (void)user;
+    (void)size;
     (void)fraction;
-    fit_to_window();
 
     rc_mat44f transformation_matrix = get_transformation_matrix();
 
@@ -199,6 +193,7 @@ static int32_t run(void)
     return rc_app_run(&(rc_app_desc) {
         .title = RC_STR("Rotating cube"),
         .init = init,
+        .resize = resize,
         .update = update,
         .render = render,
     });

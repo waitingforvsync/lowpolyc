@@ -25,7 +25,8 @@ enum {
     RC_X11_DEFAULT_HEIGHT = 720,
 
     // The events we ask the window for. The input method may want more of its own.
-    RC_X11_EVENT_MASK = KeyPressMask | KeyReleaseMask | FocusChangeMask | StructureNotifyMask | ExposureMask
+    RC_X11_EVENT_MASK = KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | EnterWindowMask |
+                        LeaveWindowMask | FocusChangeMask | StructureNotifyMask | ExposureMask | PropertyChangeMask
 };
 
 // The open window and its loop, while rc_app_run is running.
@@ -535,6 +536,7 @@ static void rc_x11_make_sync_counter(rc_x11_window *w)
 static void rc_x11_set_protocols(rc_x11_window *w)
 {
     w->wm_protocols = XInternAtom(w->display, "WM_PROTOCOLS", False);
+    w->wm_state = XInternAtom(w->display, "WM_STATE", False);
     w->wm_delete_window = XInternAtom(w->display, "WM_DELETE_WINDOW", False);
     w->net_wm_sync_request = XInternAtom(w->display, "_NET_WM_SYNC_REQUEST", False);
 
@@ -907,6 +909,179 @@ static void rc_x11_handle_message(rc_x11_window *w, const XClientMessageEvent *m
 }
 
 
+// ---- the mouse ----
+
+// The mouse button X calls button: 1 to 3 left, middle and right, 8 and 9 back and forward. 4 to 7
+// are the wheel, and others have no rc_mouse_button.
+static rc_mouse_button rc_x11_mouse_button(unsigned int button)
+{
+    switch (button) {
+        case Button1:
+            return RC_MOUSE_BUTTON_LEFT;
+        case Button2:
+            return RC_MOUSE_BUTTON_MIDDLE;
+        case Button3:
+            return RC_MOUSE_BUTTON_RIGHT;
+        case 8:
+            return RC_MOUSE_BUTTON_BACK;
+        case 9:
+            return RC_MOUSE_BUTTON_FORWARD;
+        default:
+            return RC_MOUSE_BUTTON_NONE;
+    }
+}
+
+
+// The wheel's turn that X button 4 to 7 stands for, a click up, down, left or right; or none for
+// another button.
+static rc_vec2f rc_x11_wheel(unsigned int button)
+{
+    switch (button) {
+        case Button4:
+            return rc_vec2f_make(0.0f, -1.0f);
+        case Button5:
+            return rc_vec2f_make(0.0f, 1.0f);
+        case 6:
+            return rc_vec2f_make(-1.0f, 0.0f);
+        case 7:
+            return rc_vec2f_make(1.0f, 0.0f);
+        default:
+            return rc_vec2f_make_zero();
+    }
+}
+
+
+// A button went down or came up: a mouse button, or the wheel, which X gives as a press of buttons
+// 4 to 7 (and their releases, which say nothing more).
+static void rc_x11_handle_button(rc_x11_window *w, const XButtonEvent *xbutton, rc_app_loop *loop)
+{
+    bool down = xbutton->type == ButtonPress;
+    rc_mouse_button button = rc_x11_mouse_button(xbutton->button);
+    rc_vec2f wheel = rc_x11_wheel(xbutton->button);
+    uint8_t modifiers = rc_x11_modifiers(w, xbutton->state);
+
+    if (button != RC_MOUSE_BUTTON_NONE) {
+        rc_x11_send(loop, (rc_app_event) {
+            .type = down ? RC_APP_EVENT_TYPE_MOUSE_DOWN : RC_APP_EVENT_TYPE_MOUSE_UP,
+            .button = (uint8_t)button,
+            .position = rc_vec2i_make(xbutton->x, xbutton->y),
+            .modifiers = modifiers
+        });
+    }
+    else if (down && !rc_vec2f_is_equal(wheel, rc_vec2f_make_zero())) {
+        rc_x11_send(loop, (rc_app_event) {.type = RC_APP_EVENT_TYPE_MOUSE_WHEEL, .wheel = wheel, .modifiers = modifiers});
+    }
+}
+
+
+// The mouse came over the window or left it, as far as the window can tell: a grab elsewhere (a
+// menu, say) takes it away as much as moving off does. Told only when that changes.
+static void rc_x11_handle_crossing(rc_x11_window *w, const XCrossingEvent *xcrossing, rc_app_loop *loop)
+{
+    bool inside = xcrossing->type == EnterNotify;
+
+    if (inside == w->pointer_inside) {
+        return;
+    }
+
+    w->pointer_inside = inside;
+    rc_x11_send(loop, (rc_app_event) {.type = inside ? RC_APP_EVENT_TYPE_MOUSE_ENTER : RC_APP_EVENT_TYPE_MOUSE_LEAVE});
+}
+
+
+// ---- the window ----
+
+// True if xfocus is the window itself gaining or losing the keyboard. A grab beginning or ending
+// (the window manager's, say) is not, nor is focus moving within the window, nor the pointer's
+// part in focus that follows it; a change made while a grab is on (switching windows) is.
+static bool rc_x11_is_focus_change(const XFocusChangeEvent *xfocus)
+{
+    if (xfocus->mode == NotifyGrab || xfocus->mode == NotifyUngrab) {
+        return false;
+    }
+
+    return xfocus->detail != NotifyInferior && xfocus->detail != NotifyPointer;
+}
+
+
+// Tell the app the window has the keyboard, or not, if that is news.
+static void rc_x11_set_focused(rc_x11_window *w, bool focused, rc_app_loop *loop)
+{
+    if (focused == w->focused) {
+        return;
+    }
+
+    w->focused = focused;
+    rc_x11_send(loop, (rc_app_event) {.type = focused ? RC_APP_EVENT_TYPE_FOCUS_GAINED : RC_APP_EVENT_TYPE_FOCUS_LOST});
+}
+
+
+// The window gained the keyboard.
+static void rc_x11_handle_focus_in(rc_x11_window *w, const XFocusChangeEvent *xfocus, rc_app_loop *loop)
+{
+    if (w->ic) {
+        XSetICFocus(w->ic);
+    }
+
+    if (rc_x11_is_focus_change(xfocus)) {
+        rc_x11_set_focused(w, true, loop);
+    }
+}
+
+
+// The window lost the keyboard: every key held gets its key up, which we will not see, and then
+// the app hears of it.
+static void rc_x11_handle_focus_out(rc_x11_window *w, const XFocusChangeEvent *xfocus, rc_app_loop *loop)
+{
+    if (w->ic) {
+        XUnsetICFocus(w->ic);
+    }
+
+    rc_x11_release_all_keys(w, loop);
+    if (rc_x11_is_focus_change(xfocus)) {
+        rc_x11_set_focused(w, false, loop);
+    }
+}
+
+
+// The state the window manager has the window in, from its WM_STATE (the state, as a long, then
+// the icon window): NormalState, IconicState or WithdrawnState, or -1 if it has none.
+static long rc_x11_wm_state(const rc_x11_window *w)
+{
+    Atom type = None;
+    int format = 0;
+    unsigned long count = 0;
+    unsigned long after = 0;
+    unsigned char *data = NULL;
+    int read = XGetWindowProperty(w->display, w->window, w->wm_state, 0, 1, False, w->wm_state, &type, &format, &count, &after, &data);
+
+    if (read != Success || !data) {
+        return -1;
+    }
+
+    // Xlib gives 32-bit items as longs
+    long state = format == 32 && count == 1 ? *(const long *)(const void *)data : -1;
+
+    XFree(data);
+    return state;
+}
+
+
+// Tell the app if the window has come into view or gone out of it, now that it is mapped or not,
+// minimised or not. Coming into view brings a render, as being shown always does.
+static void rc_x11_update_view(rc_x11_window *w, rc_app_loop *loop)
+{
+    bool in_view = w->mapped && !w->iconic;
+
+    if (in_view == w->in_view) {
+        return;
+    }
+
+    w->in_view = in_view;
+    rc_x11_send(loop, (rc_app_event) {.type = in_view ? RC_APP_EVENT_TYPE_SHOWN : RC_APP_EVENT_TYPE_HIDDEN});
+}
+
+
 // Handle an event. filtered says the input method kept it for itself.
 static void rc_x11_handle_event(rc_x11_window *w, XEvent *xevent, bool filtered, rc_app_loop *loop)
 {
@@ -919,13 +1094,36 @@ static void rc_x11_handle_event(rc_x11_window *w, XEvent *xevent, bool filtered,
             rc_x11_handle_key_release(w, &xevent->xkey, loop);
             break;
 
-        case MapNotify:
-            w->mapped = true;
-            rc_app_loop_redraw(loop);
+        case ButtonPress:
+        case ButtonRelease:
+            rc_x11_handle_button(w, &xevent->xbutton, loop);
             break;
 
+        case MotionNotify:
+            rc_x11_send(loop, (rc_app_event) {
+                .type = RC_APP_EVENT_TYPE_MOUSE_MOVE,
+                .position = rc_vec2i_make(xevent->xmotion.x, xevent->xmotion.y),
+                .modifiers = rc_x11_modifiers(w, xevent->xmotion.state)
+            });
+            break;
+
+        case EnterNotify:
+        case LeaveNotify:
+            rc_x11_handle_crossing(w, &xevent->xcrossing, loop);
+            break;
+
+        case MapNotify:
         case UnmapNotify:
-            w->mapped = false;
+            w->mapped = xevent->type == MapNotify;
+            rc_x11_update_view(w, loop);
+            break;
+
+        case PropertyNotify:
+            if (xevent->xproperty.atom == w->wm_state) {
+                w->iconic = rc_x11_wm_state(w) == IconicState;
+                rc_x11_update_view(w, loop);
+            }
+
             break;
 
         case Expose:
@@ -941,18 +1139,11 @@ static void rc_x11_handle_event(rc_x11_window *w, XEvent *xevent, bool filtered,
             break;
 
         case FocusIn:
-            if (w->ic) {
-                XSetICFocus(w->ic);
-            }
-
+            rc_x11_handle_focus_in(w, &xevent->xfocus, loop);
             break;
 
         case FocusOut:
-            if (w->ic) {
-                XUnsetICFocus(w->ic);
-            }
-
-            rc_x11_release_all_keys(w, loop);
+            rc_x11_handle_focus_out(w, &xevent->xfocus, loop);
             break;
 
         case MappingNotify:
@@ -981,11 +1172,14 @@ static XEvent rc_x11_next_event(Display *display)
 }
 
 
-// Handle every event already queued, without waiting for more. The input method sees every event
-// first, and may keep some for itself.
+// Handle the events that have come, without waiting for more: those queued now, and no more, so
+// a flood of input (a fast mouse) cannot hold off the next frame. The input method sees every
+// event first, and may keep some for itself.
 static void rc_x11_handle_events(rc_x11_window *w, rc_app_loop *loop)
 {
-    while (XPending(w->display)) {
+    int queued = XEventsQueued(w->display, QueuedAfterReading);
+
+    for (int i = 0; i < queued; i++) {
         XEvent xevent = rc_x11_next_event(w->display);
         bool filtered = XFilterEvent(&xevent, None);
 
@@ -995,30 +1189,17 @@ static void rc_x11_handle_events(rc_x11_window *w, rc_app_loop *loop)
 
 
 enum {
-    // The longest wait poll can be asked for, in milliseconds: the largest int32_t
-    RC_X11_MAX_POLL_MS = 0x7fffffff,
+    // poll's timeout for no timeout
+    RC_X11_FOREVER = -1,
 
-    // How long a frame that presented nothing waits instead, in nanoseconds: a refresh at 60 Hz
+    // How long after a frame that presented nothing the next may run, in nanoseconds: a refresh at
+    // 60 Hz
     RC_X11_UNPRESENTED_FRAME_NS = 16666667
 };
 
-// A wait of ns as poll's timeout: milliseconds, rounded up so the wait is never cut short, or -1
-// for none.
-static int rc_x11_poll_timeout(uint64_t ns)
-{
-    if (ns == RC_APP_UNTIL_EVENT) {
-        return -1;
-    }
-
-    uint64_t ms = ns / 1000000 + (ns % 1000000 != 0);
-
-    return ms < RC_X11_MAX_POLL_MS ? (int)ms : RC_X11_MAX_POLL_MS;
-}
-
-
-// Sleep until an event comes or timeout ns pass (RC_APP_UNTIL_EVENT: however long it takes),
-// leaving any event queued. Xlib may already hold events it has read, which poll cannot see.
-static void rc_x11_wait_for_event(Display *display, uint64_t timeout)
+// Sleep until an event comes or timeout_ms pass (RC_X11_FOREVER: however long it takes), leaving
+// any event queued. Xlib may already hold events it has read, which poll cannot see.
+static void rc_x11_wait_for_event(Display *display, int timeout_ms)
 {
     struct pollfd connection = {.fd = ConnectionNumber(display), .events = POLLIN};
 
@@ -1027,18 +1208,34 @@ static void rc_x11_wait_for_event(Display *display, uint64_t timeout)
     }
 
     // Interrupted by a signal, it returns early, and the loop waits again
-    poll(&connection, 1, rc_x11_poll_timeout(timeout));
+    poll(&connection, 1, timeout_ms);
 }
 
 
-// A frame is over, drawn or not, and its swap queued: if the window manager is waiting for it, tell
-// it.
+// A frame is over, drawn or not, and its swap queued, or the window is out of view and none will
+// be drawn: if the window manager is waiting for one, tell it.
 static void rc_x11_frame_done(rc_x11_window *w)
 {
     if (w->sync_due) {
         XSyncSetCounter(w->display, w->sync_counter, w->sync_value);
         XFlush(w->display);
         w->sync_due = false;
+    }
+}
+
+
+// Run a frame at now. Presenting waits for the display, which paces the loop. A frame that presents
+// nothing (no gfx, or a render that drew nothing) holds the next back about as long, so it doesn't
+// spin, however much input comes.
+static void rc_x11_run_frame(rc_x11_window *w, rc_app_loop *loop, uint64_t now)
+{
+    rc_app_loop_frame(loop, now, w->size);
+
+    bool presented = rc_gfx_present();
+
+    rc_x11_frame_done(w);
+    if (!presented) {
+        w->next_frame_at = now + RC_X11_UNPRESENTED_FRAME_NS;
     }
 }
 
@@ -1052,29 +1249,23 @@ static void rc_x11_run_frames(rc_x11_window *w, rc_app_loop *loop)
             break;
         }
 
-        // Unmapped, nothing is drawn, so we sleep until an event comes
-        if (!w->mapped) {
-            rc_x11_wait_for_event(w->display, RC_APP_UNTIL_EVENT);
+        // Out of view nothing is drawn, so a window manager waiting for a frame is told at once,
+        // and until an event comes there is nothing to do
+        if (!w->in_view || !rc_app_loop_is_frame_due(loop)) {
+            rc_x11_frame_done(w);
+            rc_x11_wait_for_event(w->display, RC_X11_FOREVER);
             continue;
         }
 
-        uint64_t wait = rc_app_loop_wait(loop, rc_time_now_ns());
+        uint64_t now = rc_time_now_ns();
 
-        if (wait > 0) {
-            rc_x11_wait_for_event(w->display, wait);
+        // Rounded up to whole milliseconds, so the wait is never cut short
+        if (now < w->next_frame_at) {
+            rc_x11_wait_for_event(w->display, (int)((w->next_frame_at - now + 999999) / 1000000));
             continue;
         }
 
-        // Presenting waits for the display, which paces the loop. A frame that presents nothing
-        // (no gfx, or a render that drew nothing) waits about as long, so it doesn't spin.
-        rc_app_loop_frame(loop, rc_time_now_ns());
-
-        bool presented = rc_gfx_present();
-
-        rc_x11_frame_done(w);
-        if (!presented) {
-            rc_x11_wait_for_event(w->display, RC_X11_UNPRESENTED_FRAME_NS);
-        }
+        rc_x11_run_frame(w, loop, now);
     }
 }
 

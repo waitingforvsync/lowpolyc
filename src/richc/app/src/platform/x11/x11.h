@@ -19,6 +19,7 @@ typedef struct rc_x11_window {
     Display *display;
     Window window;
     Atom wm_protocols;
+    Atom wm_state;
     Atom wm_delete_window;
     bool close_requested;
 
@@ -37,9 +38,23 @@ typedef struct rc_x11_window {
     bool sync_requested;
     bool sync_due;
 
-    // Whether the window is on screen. Presenting an unmapped window may not wait for the display,
-    // so the loop draws nothing until it is mapped.
+    // Whether the window is mapped, whether the window manager has it minimised (its WM_STATE is
+    // iconic: under XWayland a minimised window stays mapped), and so whether it is in view, as the
+    // app was last told. Nothing is drawn out of view: presenting an unmapped window may not wait
+    // for the display.
     bool mapped;
+    bool iconic;
+    bool in_view;
+
+    // After a frame that presented nothing, so didn't wait for the display, when the next may run:
+    // a refresh later, on the monotonic clock in nanoseconds
+    uint64_t next_frame_at;
+
+    // Whether the window has the keyboard, and the mouse is over it, as the app was last told: X
+    // reports some changes twice over (as a grab begins and as it ends), and the app hears each
+    // once
+    bool focused;
+    bool pointer_inside;
 
     // The X modifier masks alt, super and num lock are on, which the server's modifier mapping
     // decides; shift, ctrl and caps lock have fixed ones

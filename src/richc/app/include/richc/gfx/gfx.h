@@ -6,8 +6,8 @@
 // WebGL2 first) keeps WebGPU's behaviour, whatever it sits on.
 //
 // There is one device, so it is global, as the app is: rc_gfx_init makes it, along with its queue
-// and the window's surface, and no call takes it. gfx is used only from the app's init, render
-// and deinit callbacks.
+// and the window's surface, and no call takes it. gfx is used only from the app's init, resize,
+// render and deinit callbacks.
 //
 // Objects are handles: small typed structs, where {0} is none. _make creates one and _release
 // destroys it at once, as WebGPU's destroy does, except where noted (finish consumes its encoder,
