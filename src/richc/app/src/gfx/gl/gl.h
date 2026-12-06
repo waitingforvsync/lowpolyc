@@ -57,6 +57,7 @@ typedef char GLchar;
 #define GL_DITHER 0x0BD0
 #define GL_SCISSOR_TEST 0x0C11
 #define GL_TEXTURE_2D 0x0DE1
+#define GL_TEXTURE0 0x84C0
 #define GL_FLOAT 0x1406
 #define GL_NEAREST 0x2600
 
@@ -64,6 +65,8 @@ typedef char GLchar;
 #define GL_COLOR 0x1800
 #define GL_DEPTH 0x1801
 #define GL_RGBA8 0x8058
+#define GL_SRGB8_ALPHA8 0x8C43
+#define GL_RGBA16F 0x881A
 #define GL_DEPTH_COMPONENT24 0x81A6
 
 #define GL_ARRAY_BUFFER 0x8892
@@ -90,6 +93,7 @@ typedef char GLchar;
 
 // Each function as X(return type, name, parameters).
 #define RC_GL_FUNCTIONS(X) \
+    X(void, glActiveTexture, (GLenum texture)) \
     X(void, glAttachShader, (GLuint program, GLuint shader)) \
     X(void, glBindBuffer, (GLenum target, GLuint buffer)) \
     X(void, glBindBufferRange, (GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size)) \

@@ -254,6 +254,38 @@ rc_gl_proc rc_gl_context_proc(const rc_gl_context *context, const char *name)
 }
 
 
+// The GL calls that list a context's extensions, which the backend's own table doesn't have.
+typedef void (*rc_egl_get_integerv_fn)(unsigned int pname, int *data);
+typedef const unsigned char *(*rc_egl_get_stringi_fn)(unsigned int name, unsigned int index);
+
+enum {
+    RC_EGL_GL_EXTENSIONS = 0x1F03,
+    RC_EGL_GL_NUM_EXTENSIONS = 0x821D
+};
+
+
+bool rc_gl_context_enable_extension(const rc_gl_context *context, const char *name)
+{
+    rc_egl_get_integerv_fn get_integerv = (rc_egl_get_integerv_fn)rc_gl_context_proc(context, "glGetIntegerv");
+    rc_egl_get_stringi_fn get_stringi = (rc_egl_get_stringi_fn)rc_gl_context_proc(context, "glGetStringi");
+    rc_str wanted = rc_str_from_cstr(name);
+    int count = 0;
+
+    RC_ASSERT(get_integerv && get_stringi);
+    get_integerv(RC_EGL_GL_NUM_EXTENSIONS, &count);
+    for (int i = 0; i < count; i++) {
+        rc_str extension = rc_str_from_cstr((const char *)get_stringi(RC_EGL_GL_EXTENSIONS, (unsigned int)i));
+
+        // GL's names have GL_ in front of WebGL's
+        if (rc_str_is_equal(rc_str_remove_prefix(extension, RC_STR("GL_")), wanted)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+
 // A new EGL surface on the window, or EGL_NO_SURFACE.
 static EGLSurface rc_egl_create_window_surface(const rc_gl_context *context, const rc_x11_window *w)
 {

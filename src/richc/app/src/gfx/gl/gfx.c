@@ -4,7 +4,6 @@
 // framebuffers render passes draw to. backend.h says how the backend fits together.
 
 #include "gfx/gl/backend.h"
-#include "gfx/present.h"
 #include "richc/app/app.h"
 #include "richc/print.h"
 
@@ -65,6 +64,14 @@ static bool rc_gl_uniform_alignment_fits(void)
 }
 
 
+// Whether context can draw to RGBA16_FLOAT textures, which WebGPU always can, enabling it on wasm.
+static bool rc_gl_has_float_attachments(const rc_gl_context *context)
+{
+    return rc_gl_context_enable_extension(context, "EXT_color_buffer_float") ||
+           rc_gl_context_enable_extension(context, "EXT_color_buffer_half_float");
+}
+
+
 // The device, on context and the window: everything else starts empty. GL dithers colour by
 // default, which WebGPU never does, so it is turned off for good.
 static void rc_gl_backend_start(rc_gl_context context, rc_gl_window window)
@@ -75,7 +82,8 @@ static void rc_gl_backend_start(rc_gl_context context, rc_gl_window window)
         .initialised = true,
         .context = context,
         .window = window,
-        .arena = rc_arena_make_default()
+        .arena = rc_arena_make_default(),
+        .float_attachments = rc_gl_has_float_attachments(&context)
     };
 }
 
@@ -224,23 +232,75 @@ void rc_gl_clear_depth(float depth)
 }
 
 
-// ---- the surface ----
+// ---- texture formats ----
 
-uint8_t rc_gfx_surface_preferred_format(void)
+// The GL format for an rc_gfx_texture_format.
+static GLenum rc_gl_texture_format(uint8_t format)
 {
-    RC_ASSERT(rc_gl_the_backend.initialised);
-    return RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM;
+    // BGRA is held as RGBA, as ES 3.0 and WebGL2 can't draw to BGRA: only copies between textures
+    // and buffers see the order of the bytes, and they will swap it
+    switch ((rc_gfx_texture_format)format) {
+        case RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM:
+        case RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM:
+            return GL_RGBA8;
+        case RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM_SRGB:
+        case RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM_SRGB:
+            return GL_SRGB8_ALPHA8;
+        case RC_GFX_TEXTURE_FORMAT_RGBA16_FLOAT:
+            return GL_RGBA16F;
+        case RC_GFX_TEXTURE_FORMAT_DEPTH24_PLUS:
+            return GL_DEPTH_COMPONENT24;
+        default:
+            RC_UNREACHABLE();
+    }
 }
 
 
-void rc_gfx_surface_configure(const rc_gfx_surface_desc *desc)
+// The sRGB twin of a plain format, or the plain twin of an sRGB format, or NONE if it has none.
+static uint8_t rc_gl_twin_of(uint8_t format)
 {
-    RC_ASSERT(rc_gl_the_backend.initialised);
-    RC_ASSERT(desc);
+    switch ((rc_gfx_texture_format)format) {
+        case RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM:
+            return RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM_SRGB;
+        case RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM_SRGB:
+            return RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM;
+        case RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM:
+            return RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM_SRGB;
+        case RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM_SRGB:
+            return RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM;
+        default:
+            return RC_GFX_TEXTURE_FORMAT_NONE;
+    }
+}
 
-    // The texture is copied to the window, so it must have a format that copies to the window's
-    RC_ASSERT(desc->format == RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM);
-    rc_gl_the_backend.surface.format = desc->format;
+
+// The encoding of format's GL texture.
+static rc_gl_encoding rc_gl_encoding_of(uint8_t format)
+{
+    bool srgb = format == RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM_SRGB || format == RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM_SRGB;
+
+    return srgb ? RC_GL_ENCODING_SRGB : RC_GL_ENCODING_PLAIN;
+}
+
+
+// The twin among view_formats, a list of rc_gfx_texture_format ended by the first NONE (with only
+// NONE after it), of a texture of format, or NONE. Each must be format or its twin, as in WebGPU.
+static uint8_t rc_gl_twin_among(uint8_t format, const uint8_t view_formats[RC_GFX_MAX_VIEW_FORMATS])
+{
+    uint8_t twin = RC_GFX_TEXTURE_FORMAT_NONE;
+    bool ended = false;
+
+    for (uint32_t i = 0; i < RC_GFX_MAX_VIEW_FORMATS; i++) {
+        uint8_t view_format = view_formats[i];
+
+        ended = ended || view_format == RC_GFX_TEXTURE_FORMAT_NONE;
+        RC_ASSERT(ended ? view_format == RC_GFX_TEXTURE_FORMAT_NONE : (view_format == format || view_format == rc_gl_twin_of(format)));
+        if (!ended && view_format != format) {
+            twin = view_format;
+        }
+    }
+
+    return twin;
 }
 
 
@@ -257,16 +317,92 @@ static GLuint rc_gl_make_texture(GLenum format, rc_vec2i size, uint32_t levels)
 }
 
 
-// Make the surface's GL texture size pixels in size, in place of any it had.
-static void rc_gl_resize_surface(rc_gl_surface *s, rc_vec2i size)
+// GL storage for a texture of format: no GL textures yet, each made when a view needs it, and the
+// contents (undefined) in its own encoding's.
+static rc_gl_storage rc_gl_make_storage(uint8_t format)
 {
-    if (s->texture) {
-        rc_gl_forget_framebuffers_of(s->texture);
-        rc_glDeleteTextures(1, &s->texture);
+    return (rc_gl_storage) {.current = (uint8_t)rc_gl_encoding_of(format)};
+}
+
+
+// Delete storage's GL textures, and the framebuffers drawing to them, and zero it.
+static void rc_gl_release_storage(rc_gl_storage *storage)
+{
+    for (uint32_t i = 0; i < RC_GL_ENCODING_COUNT; i++) {
+        if (storage->names[i]) {
+            rc_gl_forget_framebuffers_of(storage->names[i]);
+            rc_glDeleteTextures(1, &storage->names[i]);
+        }
     }
 
-    s->texture = rc_gl_make_texture(GL_RGBA8, size, 1);
-    s->size = size;
+    *storage = (rc_gl_storage) {0};
+}
+
+
+// Check that format can be the format of a texture drawn to: WebGPU can draw to RGBA16_FLOAT
+// always, ES 3.0 and WebGL2 only with an extension. Reported, then asserted, as nothing can be
+// done without it.
+static void rc_gl_check_drawable(uint8_t format, rc_str where)
+{
+    bool drawable = format != RC_GFX_TEXTURE_FORMAT_RGBA16_FLOAT || rc_gl_the_backend.float_attachments;
+
+    if (!drawable) {
+        rc_arena scratch = rc_gl_the_backend.arena;
+        rc_mstr message = rc_mstr_from_str(where, 128, &scratch);
+
+        rc_mstr_append(&message, RC_STR(": this GPU can't draw to RGBA16_FLOAT (no EXT_color_buffer_float)\n"), &scratch);
+        rc_print_err(message.view);
+    }
+
+    RC_ASSERT(drawable);
+}
+
+
+// ---- the surface ----
+
+uint8_t rc_gfx_surface_preferred_format(void)
+{
+    RC_ASSERT(rc_gl_the_backend.initialised);
+    return RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM;
+}
+
+
+// Whether format, an rc_gfx_texture_format, is one a surface can have, as a WebGPU canvas can.
+static bool rc_gl_is_surface_format(uint8_t format)
+{
+    switch ((rc_gfx_texture_format)format) {
+        case RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM:
+        case RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM:
+        case RC_GFX_TEXTURE_FORMAT_RGBA16_FLOAT:
+            return true;
+        default:
+            return false;
+    }
+}
+
+
+void rc_gfx_surface_configure(const rc_gfx_surface_desc *desc)
+{
+    RC_ASSERT(rc_gl_the_backend.initialised);
+    RC_ASSERT(desc);
+
+    rc_gl_surface *s = &rc_gl_the_backend.surface;
+
+    // Never an sRGB format, as in WebGPU: an sRGB view format instead
+    RC_ASSERT(rc_gl_is_surface_format(desc->format));
+    RC_ASSERT(desc->usage == 0 || desc->usage == RC_GFX_TEXTURE_USAGE_RENDER_ATTACHMENT);
+    rc_gl_check_drawable(desc->format, RC_STR("rc_gfx_surface_configure"));
+
+    // Configured again between frames differently, the next frame's GL textures are made anew
+    uint8_t twin = rc_gl_twin_among(desc->format, desc->view_formats);
+
+    RC_ASSERT(rc_gfx_texture_is_none(s->current));
+    if (desc->format != s->format || twin != s->twin) {
+        s->size = (rc_vec2i) {0};
+    }
+
+    s->format = desc->format;
+    s->twin = twin;
 }
 
 
@@ -281,10 +417,19 @@ rc_gfx_texture rc_gfx_surface_current_texture(void)
         rc_vec2i size = rc_vec2i_component_max(rc_app_size(), rc_vec2i_make(1, 1));
 
         if (!rc_vec2i_is_equal(size, s->size)) {
-            rc_gl_resize_surface(s, size);
+            rc_gl_release_storage(&s->storage);
+            s->storage = rc_gl_make_storage(s->format);
+            s->size = size;
         }
 
-        rc_gl_texture texture = {.name = s->texture, .size = size, .mip_level_count = 1, .format = s->format, .surface = true};
+        rc_gl_texture texture = {
+            .storage = s->storage,
+            .size = size,
+            .mip_level_count = 1,
+            .format = s->format,
+            .twin = s->twin,
+            .surface = true
+        };
 
         s->current = rc_genpool_gl_texture_add(&b->textures, texture, &b->arena);
     }
@@ -293,63 +438,7 @@ rc_gfx_texture rc_gfx_surface_current_texture(void)
 }
 
 
-// Copy the surface's texture to the window, flipped so row 0 is at the top, then let GL drop the
-// texture's contents, which the next frame does not see.
-static void rc_gl_copy_surface_to_window(const rc_gl_surface *s)
-{
-    GLenum attachment = GL_COLOR_ATTACHMENT0;
-
-    rc_glBindFramebuffer(GL_READ_FRAMEBUFFER, rc_gl_framebuffer_for(s->texture, 0));
-    rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-    rc_glDisable(GL_SCISSOR_TEST);
-    rc_glBlitFramebuffer(0, 0, s->size.x, s->size.y, 0, s->size.y, s->size.x, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    rc_glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 1, &attachment);
-}
-
-
-bool rc_gfx_present(void)
-{
-    rc_gl_backend *b = &rc_gl_the_backend;
-    rc_gl_surface *s = &b->surface;
-
-    if (!b->initialised || rc_gfx_texture_is_none(s->current)) {
-        return false;
-    }
-
-    // Never drawn to (or discarded), the texture is all zeros, so the window can be cleared
-    // instead of copied to
-    if (rc_genpool_gl_texture_get(&b->textures, s->current).defined) {
-        rc_gl_copy_surface_to_window(s);
-    }
-    else {
-        rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-        rc_gl_clear_color((rc_gfx_color) {0});
-    }
-
-    rc_gl_window_present(b->window, &b->context);
-
-    // The next frame's texture is new, with a new handle, so views of this one are caught
-    rc_genpool_gl_texture_remove(&b->textures, s->current);
-    s->current = (rc_gfx_texture) {0};
-    return true;
-}
-
-
 // ---- textures ----
-
-// The GL format for an rc_gfx_texture_format.
-static GLenum rc_gl_texture_format(uint8_t format)
-{
-    switch ((rc_gfx_texture_format)format) {
-        case RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM:
-            return GL_RGBA8;
-        case RC_GFX_TEXTURE_FORMAT_DEPTH24_PLUS:
-            return GL_DEPTH_COMPONENT24;
-        default:
-            RC_UNREACHABLE();
-    }
-}
-
 
 // How many mips a texture of size (at least 1 by 1) can have, down to 1 by 1: one for each bit of
 // its larger side.
@@ -373,12 +462,14 @@ rc_gfx_texture rc_gfx_texture_make(const rc_gfx_texture_desc *desc)
     RC_ASSERT(size.x > 0 && size.y > 0 && desc->size.z <= 1);
     RC_ASSERT(desc->usage == RC_GFX_TEXTURE_USAGE_RENDER_ATTACHMENT);
     RC_ASSERT(levels <= rc_gl_max_mip_levels(size));
+    rc_gl_check_drawable(desc->format, RC_STR("rc_gfx_texture_make"));
 
     rc_gl_texture texture = {
-        .name = rc_gl_make_texture(rc_gl_texture_format(desc->format), size, levels),
+        .storage = rc_gl_make_storage(desc->format),
         .size = size,
         .mip_level_count = levels,
-        .format = desc->format
+        .format = desc->format,
+        .twin = rc_gl_twin_among(desc->format, desc->view_formats)
     };
 
     return rc_genpool_gl_texture_add(&b->textures, texture, &b->arena);
@@ -388,12 +479,11 @@ rc_gfx_texture rc_gfx_texture_make(const rc_gfx_texture_desc *desc)
 void rc_gfx_texture_release(rc_gfx_texture texture)
 {
     rc_gl_backend *b = &rc_gl_the_backend;
-    rc_gl_texture t = rc_genpool_gl_texture_get(&b->textures, texture);
+    rc_gl_texture *t = rc_genpool_gl_texture_at(&b->textures, texture);
 
     // The surface owns its textures
-    RC_ASSERT(!t.surface);
-    rc_gl_forget_framebuffers_of(t.name);
-    rc_glDeleteTextures(1, &t.name);
+    RC_ASSERT(!t->surface);
+    rc_gl_release_storage(&t->storage);
     rc_genpool_gl_texture_remove(&b->textures, texture);
 }
 
@@ -403,14 +493,45 @@ rc_gfx_texture_view rc_gfx_texture_view_make(rc_gfx_texture texture, const rc_gf
     rc_gl_texture t = rc_genpool_gl_texture_get(&rc_gl_the_backend.textures, texture);
     rc_gfx_texture_view_desc whole = {0};
     const rc_gfx_texture_view_desc *d = desc ? desc : &whole;
+    uint8_t format = d->format ? d->format : t.format;
 
+    RC_ASSERT(rc_gl_is_view_format_of(format, &t));
     RC_ASSERT(d->base_mip_level < t.mip_level_count);
 
     uint32_t rest = t.mip_level_count - d->base_mip_level;
     uint32_t count = d->mip_level_count ? d->mip_level_count : rest;
 
     RC_ASSERT(count <= rest);
-    return (rc_gfx_texture_view) {.texture = texture, .base_mip_level = d->base_mip_level, .mip_level_count = count};
+    return (rc_gfx_texture_view) {.texture = texture, .format = format, .base_mip_level = d->base_mip_level, .mip_level_count = count};
+}
+
+
+// Give the GL texture of encoding t's contents, from the one holding them.
+static void rc_gl_move_contents(const rc_gl_texture *t, rc_gl_encoding encoding)
+{
+    rc_gl_conversion conversion = encoding == RC_GL_ENCODING_SRGB ? RC_GL_CONVERSION_DECODE : RC_GL_CONVERSION_ENCODE;
+
+    rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_framebuffer_for(t->storage.names[encoding], 0));
+    rc_gl_convert(t->storage.names[t->storage.current], t->size, conversion, false);
+}
+
+
+GLuint rc_gl_texture_name_for(rc_gfx_texture texture, uint8_t view_format, bool keep)
+{
+    rc_gl_texture *t = rc_genpool_gl_texture_at(&rc_gl_the_backend.textures, texture);
+    rc_gl_encoding encoding = rc_gl_encoding_of(view_format);
+
+    if (!t->storage.names[encoding]) {
+        t->storage.names[encoding] = rc_gl_make_texture(rc_gl_texture_format(view_format), t->size, t->mip_level_count);
+    }
+
+    // What isn't defined reads as zeros, which the render pass clears it to
+    if (keep && t->defined && t->storage.current != encoding) {
+        rc_gl_move_contents(t, encoding);
+    }
+
+    t->storage.current = (uint8_t)encoding;
+    return t->storage.names[encoding];
 }
 
 

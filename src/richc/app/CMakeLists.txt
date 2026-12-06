@@ -35,6 +35,7 @@ if(RICHC_WASM)
         src/gfx/gl/gfx.c
         src/gfx/gl/gl.h
         src/gfx/gl/pipeline.c
+        src/gfx/gl/present.c
         src/platform/wasm/app.c
         src/platform/wasm/gl_context.c)
 
@@ -58,6 +59,7 @@ elseif(UNIX AND NOT APPLE)
         src/gfx/gl/gl.c
         src/gfx/gl/gl.h
         src/gfx/gl/pipeline.c
+        src/gfx/gl/present.c
         src/platform/x11/app.c
         src/platform/x11/gl_context.c
         src/platform/x11/x11.h)

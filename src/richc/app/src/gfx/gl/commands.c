@@ -78,8 +78,8 @@ static uint32_t rc_gl_color_attachment_count(const rc_gfx_render_pass_desc *desc
 }
 
 
-// True if a render pass can draw to view: one mip of a live texture of a colour format, or with
-// depth, of a depth format. Framebuffers draw to the first mip only, so far.
+// True if a render pass can draw to view: one mip of a live texture, seen as a colour format, or
+// with depth, a depth format. Framebuffers draw to the first mip only, so far.
 static bool rc_gl_attachment_view_is_valid(rc_gfx_texture_view view, bool depth)
 {
     rc_genpool_gl_texture *textures = &rc_gl_the_backend.textures;
@@ -88,9 +88,9 @@ static bool rc_gl_attachment_view_is_valid(rc_gfx_texture_view view, bool depth)
         return false;
     }
 
-    bool is_depth = rc_genpool_gl_texture_get(textures, view.texture).format == RC_GFX_TEXTURE_FORMAT_DEPTH24_PLUS;
+    rc_gl_texture t = rc_genpool_gl_texture_get(textures, view.texture);
 
-    return is_depth == depth;
+    return rc_gl_is_view_format_of(view.format, &t) && rc_gl_is_colour_format(view.format) != depth;
 }
 
 
@@ -153,14 +153,10 @@ static bool rc_gl_render_pass_desc_is_valid(const rc_gfx_render_pass_desc *desc)
 }
 
 
-// The format of view's texture, or NONE if there is no view.
+// The format of view, or NONE if there is no view.
 static uint8_t rc_gl_view_format(rc_gfx_texture_view view)
 {
-    if (rc_gfx_texture_is_none(view.texture)) {
-        return RC_GFX_TEXTURE_FORMAT_NONE;
-    }
-
-    return rc_genpool_gl_texture_get(&rc_gl_the_backend.textures, view.texture).format;
+    return rc_gfx_texture_is_none(view.texture) ? RC_GFX_TEXTURE_FORMAT_NONE : view.format;
 }
 
 
@@ -402,7 +398,6 @@ static void rc_gl_load_depth(const rc_gfx_depth_stencil_attachment *attachment)
 // viewport cover them and nothing scissored.
 static void rc_gl_begin_render_pass(rc_gl_replay *r, const rc_gfx_render_pass_desc *desc)
 {
-    rc_genpool_gl_texture *textures = &rc_gl_the_backend.textures;
     const rc_gfx_color_attachment *color = &desc->color_attachments[0];
     const rc_gfx_depth_stencil_attachment *depth = &desc->depth_stencil_attachment;
     bool has_depth = !rc_gfx_texture_is_none(depth->view.texture);
@@ -410,8 +405,11 @@ static void rc_gl_begin_render_pass(rc_gl_replay *r, const rc_gfx_render_pass_de
     // A texture released, or a surface texture presented, since the pass was recorded
     RC_ASSERT(rc_gl_render_pass_desc_is_valid(desc));
 
-    GLuint color_name = rc_genpool_gl_texture_get(textures, color->view.texture).name;
-    GLuint depth_name = has_depth ? rc_genpool_gl_texture_get(textures, depth->view.texture).name : 0;
+    // Each attachment's contents are wanted in the GL texture for its view's format only if the
+    // pass loads them
+    GLuint color_name = rc_gl_texture_name_for(color->view.texture, color->view.format, color->load_op == RC_GFX_LOAD_OP_LOAD);
+    bool keep_depth = depth->depth_load_op == RC_GFX_LOAD_OP_LOAD;
+    GLuint depth_name = has_depth ? rc_gl_texture_name_for(depth->view.texture, depth->view.format, keep_depth) : 0;
     rc_vec2i size = rc_gl_view_size(color->view);
 
     rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_framebuffer_for(color_name, depth_name));

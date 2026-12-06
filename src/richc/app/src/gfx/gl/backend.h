@@ -3,7 +3,8 @@
 // Private to the OpenGL ES 3.0 backend: its objects, the commands encoders record, and the state
 // its files share. gfx.c holds the device, the surface, textures, buffers and framebuffers;
 // pipeline.c shader modules, pipelines, their layouts and bind groups; commands.c recording,
-// replay and the queue.
+// replay and the queue; present.c the draws that copy one texture to another, converting its
+// colours, and presenting.
 //
 // There is one device, and a GL context belongs to one thread anyway, so the backend's state is
 // one global. Every object lives in a genpool, and its handle indexes the pool. The pools live in
@@ -93,14 +94,33 @@ typedef struct rc_gl_command {
 
 // ---- objects ----
 
-// A texture: its GL texture, and whether its contents are defined. WebGPU's textures start as
-// zeros, and a discarded attachment reads as zeros again, where GL's are undefined, so a render
-// pass that loads an undefined texture clears it to zeros first.
+// Which of a texture's GL textures: the one of its own format's encoding, plain or sRGB, or its
+// twin's.
+typedef enum rc_gl_encoding {
+    RC_GL_ENCODING_PLAIN = 0,
+    RC_GL_ENCODING_SRGB,
+    RC_GL_ENCODING_COUNT
+} rc_gl_encoding;
+
+// A texture's GL textures. ES 3.0 has no views of another format, so a texture with its format's
+// sRGB twin (or plain twin) among its view formats has a GL texture for each encoding, each made
+// the first time a render pass draws through a view of that encoding, so one never drawn through
+// costs nothing. The contents are in the one drawn to last, and copied to the other when a pass
+// loads through a view of it. A texture without a twin has the one GL texture, made the same way.
+typedef struct rc_gl_storage {
+    GLuint names[RC_GL_ENCODING_COUNT];  // by rc_gl_encoding, 0 until made
+    uint8_t current;                     // rc_gl_encoding: the one holding the contents
+} rc_gl_storage;
+
+// A texture: its GL textures, its twin, and whether its contents are defined. WebGPU's textures
+// start as zeros, and a discarded attachment reads as zeros again, where GL's are undefined, so a
+// render pass that loads an undefined texture clears it to zeros first.
 typedef struct rc_gl_texture {
-    GLuint name;
+    rc_gl_storage storage;
     rc_vec2i size;
     uint32_t mip_level_count;
     uint8_t format;  // rc_gfx_texture_format
+    uint8_t twin;    // rc_gfx_texture_format: its format's twin, if among its view formats, or NONE
     bool defined;
     bool surface;    // the surface's, which owns it
 } rc_gl_texture;
@@ -252,16 +272,26 @@ typedef struct rc_gl_framebuffer {
 
 // ---- the backend ----
 
-// The surface: its format once configured, and the GL texture that holds each frame's texture,
-// kept from frame to frame and made again when the window's size changes.
+// The surface: its format and twin once configured, and the GL textures that hold each frame's
+// texture, kept from frame to frame (contents aside) and made again when the window's size or the
+// configuration changes.
 typedef struct rc_gl_surface {
-    GLuint texture;
+    rc_gl_storage storage;
     rc_vec2i size;
     uint8_t format;  // rc_gfx_texture_format
+    uint8_t twin;    // rc_gfx_texture_format, or NONE
 
     // This frame's texture, or none until render takes it
     rc_gfx_texture current;
 } rc_gl_surface;
+
+// What a conversion draw does to each texel's colour as it copies it to another texture.
+typedef enum rc_gl_conversion {
+    RC_GL_CONVERSION_NONE = 0,  // nothing
+    RC_GL_CONVERSION_ENCODE,    // encode it as sRGB: from an sRGB texture, which decodes when read
+    RC_GL_CONVERSION_DECODE,    // decode it: to an sRGB texture, which encodes as it's written
+    RC_GL_CONVERSION_COUNT
+} rc_gl_conversion;
 
 // Everything the backend holds for the device. {0} is no device.
 typedef struct rc_gl_backend {
@@ -287,6 +317,14 @@ typedef struct rc_gl_backend {
     rc_array_gl_framebuffer framebuffers;
 
     rc_gl_surface surface;
+
+    // The programs for conversion draws, by rc_gl_conversion and whether they flip, each made the
+    // first time it is needed
+    GLuint conversion_programs[RC_GL_CONVERSION_COUNT][2];
+
+    // Whether RGBA16_FLOAT can be drawn to: ES 3.0 and WebGL2 need EXT_color_buffer_float or
+    // EXT_color_buffer_half_float
+    bool float_attachments;
 } rc_gl_backend;
 
 // The device, or {0} if there is none.
@@ -322,6 +360,41 @@ static inline uint32_t rc_gl_vertex_components(uint8_t format)
             RC_UNREACHABLE();
     }
 }
+
+// A GL program linked from the GLSL ES 3.00 vertex and fragment shaders, for what. The GLSL is our
+// own or our translator's, so a failure is a bug: it is reported, and asserts.
+GLuint rc_gl_program_make(rc_str vertex, rc_str fragment, rc_str what);
+
+// Whether format, an rc_gfx_texture_format, is one we can draw colours to.
+static inline bool rc_gl_is_colour_format(uint8_t format)
+{
+    switch ((rc_gfx_texture_format)format) {
+        case RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM:
+        case RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM_SRGB:
+        case RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM:
+        case RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM_SRGB:
+        case RC_GFX_TEXTURE_FORMAT_RGBA16_FLOAT:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Whether a view of format, an rc_gfx_texture_format, may be made of the texture t: format is its
+// own, or its twin, if it listed it.
+static inline bool rc_gl_is_view_format_of(uint8_t format, const rc_gl_texture *t)
+{
+    return format == t->format || (format == t->twin && format != RC_GFX_TEXTURE_FORMAT_NONE);
+}
+
+// The GL texture of texture to draw to through a view of view_format (colour or depth), made if it
+// is new. If keep, it is given the contents first, from the GL texture that holds them, if it
+// doesn't.
+GLuint rc_gl_texture_name_for(rc_gfx_texture texture, uint8_t view_format, bool keep);
+
+// Copy the GL texture source, of size pixels, to the framebuffer bound for drawing, converting its
+// colours, and flipped if flip. Only its first mip is copied.
+void rc_gl_convert(GLuint source, rc_vec2i size, rc_gl_conversion conversion, bool flip);
 
 // The framebuffer drawing to the GL textures color and depth (0 for none), made the first time.
 GLuint rc_gl_framebuffer_for(GLuint color, GLuint depth);

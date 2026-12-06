@@ -47,6 +47,18 @@ rc_gl_proc rc_gl_context_proc(const rc_gl_context *context, const char *name)
 }
 
 
+// Enable the WebGL extension called name (UTF-8, ended by 0), returning whether there is one.
+__attribute__((import_module("richc"), import_name("gl_enable_extension")))
+bool rc_wasm_gl_enable_extension_(const char *name);
+
+
+bool rc_gl_context_enable_extension(const rc_gl_context *context, const char *name)
+{
+    RC_ASSERT(context->context_);
+    return rc_wasm_gl_enable_extension_(name);
+}
+
+
 rc_gl_window rc_gl_window_make(const rc_gl_context *context)
 {
     RC_ASSERT(context->context_);

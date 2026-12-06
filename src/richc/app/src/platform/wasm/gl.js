@@ -121,6 +121,10 @@ export function createGl(canvas) {
         // The context's id, or 0 if the browser has no WebGL2
         gl_context_id: () => (gl ? 1 : 0),
 
+        // Enable the extension named at name, returning whether there is one
+        gl_enable_extension: (name) => (gl.getExtension(cstringAt(name)) !== null ? 1 : 0),
+
+        glActiveTexture: (texture) => gl.activeTexture(texture),
         glAttachShader: (program, shader) => gl.attachShader(objectOf(program), objectOf(shader)),
         glBindBuffer: (target, buffer) => gl.bindBuffer(target, objectOf(buffer)),
         glBindBufferRange: (target, index, buffer, offset, size) => {

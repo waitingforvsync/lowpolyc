@@ -75,6 +75,10 @@
 // Our limit on the entries in one bind group. WebGPU's is the sum of its per-stage limits.
 #define RC_GFX_MAX_BIND_GROUP_ENTRIES 16
 
+// Our limit on a texture's view formats. WebGPU sets none, but a view's format can only be the
+// texture's or the one that differs from it in being sRGB, so there are only two to list.
+#define RC_GFX_MAX_VIEW_FORMATS 2
+
 // ---- the device ----
 
 // Make the device, its queue and the window's surface (the canvas, on wasm). Returns false if
@@ -88,26 +92,46 @@ void rc_gfx_deinit(void);
 
 // ---- formats ----
 
-// A texture's format. Only what the backends support is here.
+// A texture's format: WebGPU's GPUTextureFormat, with only what the backends support so far. An
+// sRGB format (_SRGB, WebGPU's -srgb) holds colours encoded as sRGB, which spends its 8 bits where
+// the eye sees differences: drawing to it encodes the shader's linear colour, blending happens
+// before that, in linear, and reading it decodes. Alpha is linear either way. A texture of a format
+// with an sRGB twin may list the twin in its view formats, and be drawn to through views of either.
 typedef enum rc_gfx_texture_format {
     RC_GFX_TEXTURE_FORMAT_NONE = 0,
     RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM,
+    RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM_SRGB,
+    RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM,
+    RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM_SRGB,
+    RC_GFX_TEXTURE_FORMAT_RGBA16_FLOAT,
     RC_GFX_TEXTURE_FORMAT_DEPTH24_PLUS
 } rc_gfx_texture_format;
 
 // ---- the surface ----
 
-// How the surface is set up. Its size follows the window's, as a canvas's texture follows the
-// canvas.
+// How the surface is set up: WebGPU's GPUCanvasConfiguration. Its size follows the window's, as a
+// canvas's texture follows the canvas.
 typedef struct rc_gfx_surface_desc {
-    uint8_t format;  // rc_gfx_texture_format: rc_gfx_surface_preferred_format()
+    // rc_gfx_texture_format: rc_gfx_surface_preferred_format(), RGBA8_UNORM, BGRA8_UNORM or
+    // RGBA16_FLOAT. Never an sRGB format: to draw in linear colour, list the sRGB twin in
+    // view_formats and draw through a view of it, as WebGPU does.
+    uint8_t format;
+
+    uint32_t usage;  // rc_gfx_texture_usage bits; 0: RENDER_ATTACHMENT, as WebGPU's default is
+
+    // rc_gfx_texture_format: the formats views of each frame's texture may have besides format,
+    // ended by the first NONE
+    uint8_t view_formats[RC_GFX_MAX_VIEW_FORMATS];
 } rc_gfx_surface_desc;
 
 // The best format for the surface, an rc_gfx_texture_format, as
-// navigator.gpu.getPreferredCanvasFormat() gives. A uint8_t, as descriptors hold it.
+// navigator.gpu.getPreferredCanvasFormat() gives: RGBA8_UNORM or BGRA8_UNORM. Colours drawn to it
+// go to the screen as they are, as sRGB, so blending happens in sRGB. To work in linear colour
+// instead, configure the surface with its sRGB twin in view_formats and draw through a view of
+// that, as WebGPU does. A uint8_t, as descriptors hold it.
 uint8_t rc_gfx_surface_preferred_format(void);
 
-// Set the surface up, before the first render.
+// Set the surface up, before the first render. It may be set up again between frames.
 void rc_gfx_surface_configure(const rc_gfx_surface_desc *desc);
 
 // The texture to draw this frame into, owned by the surface (so never released). As with WebGPU's
@@ -154,6 +178,10 @@ typedef struct rc_gfx_texture_desc {
     uint8_t format;            // rc_gfx_texture_format
     uint32_t usage;            // rc_gfx_texture_usage bits
     uint32_t mip_level_count;  // 0: 1
+
+    // rc_gfx_texture_format: the formats views may have besides format, ended by the first NONE.
+    // Each must be format, or format's sRGB twin (or the plain twin of an sRGB format).
+    uint8_t view_formats[RC_GFX_MAX_VIEW_FORMATS];
 } rc_gfx_texture_desc;
 
 // A new texture, its contents zeros until drawn to.
@@ -162,8 +190,9 @@ rc_gfx_texture rc_gfx_texture_make(const rc_gfx_texture_desc *desc);
 // Destroy the texture.
 void rc_gfx_texture_release(rc_gfx_texture texture);
 
-// Which part of a texture a view sees.
+// Which part of a texture a view sees, and as what format.
 typedef struct rc_gfx_texture_view_desc {
+    uint8_t format;            // rc_gfx_texture_format: 0 the texture's, or one of its view formats
     uint32_t base_mip_level;
     uint32_t mip_level_count;  // 0: the rest
 } rc_gfx_texture_view_desc;
@@ -172,6 +201,7 @@ typedef struct rc_gfx_texture_view_desc {
 // texture is.
 typedef struct rc_gfx_texture_view {
     rc_gfx_texture texture;
+    uint8_t format;            // rc_gfx_texture_format
     uint32_t base_mip_level;
     uint32_t mip_level_count;
 } rc_gfx_texture_view;

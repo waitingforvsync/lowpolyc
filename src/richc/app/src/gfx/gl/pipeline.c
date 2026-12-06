@@ -84,8 +84,9 @@ static rc_gl_stage rc_gl_stage_of(rc_gfx_shader_module module, rc_str name, rc_s
 
 // ---- programs ----
 
-// Print what GL says went wrong in making a shader or program, as log_length bytes from get_log.
-static void rc_gl_report_log(rc_str what, GLint log_length, void (*get_log)(GLuint, GLsizei, GLsizei *, GLchar *), GLuint name)
+// Print what GL says went wrong in step (compiling or linking) for what, as log_length bytes from
+// get_log.
+static void rc_gl_report_log(rc_str what, rc_str step, GLint log_length, void (*get_log)(GLuint, GLsizei, GLsizei *, GLchar *), GLuint name)
 {
     rc_arena scratch = rc_gl_the_backend.arena;
     uint32_t capacity = log_length > 0 ? (uint32_t)log_length : 1;
@@ -95,6 +96,8 @@ static void rc_gl_report_log(rc_str what, GLint log_length, void (*get_log)(GLui
 
     log[0] = 0;
     get_log(name, (GLsizei)capacity, &length, log);
+    rc_mstr_append(&message, RC_STR(": "), &scratch);
+    rc_mstr_append(&message, step, &scratch);
     rc_mstr_append(&message, RC_STR(" failed:\n"), &scratch);
     rc_mstr_append(&message, rc_str_from_ptr(log, (uint32_t)length), &scratch);
     rc_mstr_append_char(&message, '\n', &scratch);
@@ -102,23 +105,22 @@ static void rc_gl_report_log(rc_str what, GLint log_length, void (*get_log)(GLui
 }
 
 
-// A compiled GL shader of type from stage's program. The GLSL comes from our own translator, so a
-// failure is a bug: it is reported, and asserts.
-static GLuint rc_gl_compile(rc_gl_stage stage, GLenum type)
+// A compiled GL shader of type from code, for what.
+static GLuint rc_gl_compile(rc_str code, GLenum type, rc_str what)
 {
-    const GLchar *code = (const GLchar *)stage.program.code.data;
-    GLint length = (GLint)stage.program.code.num;
+    const GLchar *text = code.data;
+    GLint length = (GLint)code.len;
     GLuint shader = rc_glCreateShader(type);
     GLint compiled = GL_FALSE;
 
-    rc_glShaderSource(shader, 1, &code, &length);
+    rc_glShaderSource(shader, 1, &text, &length);
     rc_glCompileShader(shader);
     rc_glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
     if (!compiled) {
         GLint log_length = 0;
 
         rc_glGetShaderiv(shader, GL_INFO_LOG_LENGTH, &log_length);
-        rc_gl_report_log(RC_STR("rc_gfx_render_pipeline_make: compiling"), log_length, rc_glGetShaderInfoLog, shader);
+        rc_gl_report_log(what, RC_STR("compiling"), log_length, rc_glGetShaderInfoLog, shader);
     }
 
     RC_ASSERT(compiled);
@@ -126,12 +128,10 @@ static GLuint rc_gl_compile(rc_gl_stage stage, GLenum type)
 }
 
 
-// A GL program linked from the vertex and fragment stages. As with compiling, a failure is
-// reported and asserts.
-static GLuint rc_gl_link(rc_gl_stage vertex, rc_gl_stage fragment)
+GLuint rc_gl_program_make(rc_str vertex, rc_str fragment, rc_str what)
 {
-    GLuint vertex_shader = rc_gl_compile(vertex, GL_VERTEX_SHADER);
-    GLuint fragment_shader = rc_gl_compile(fragment, GL_FRAGMENT_SHADER);
+    GLuint vertex_shader = rc_gl_compile(vertex, GL_VERTEX_SHADER, what);
+    GLuint fragment_shader = rc_gl_compile(fragment, GL_FRAGMENT_SHADER, what);
     GLuint program = rc_glCreateProgram();
     GLint linked = GL_FALSE;
 
@@ -143,7 +143,7 @@ static GLuint rc_gl_link(rc_gl_stage vertex, rc_gl_stage fragment)
         GLint log_length = 0;
 
         rc_glGetProgramiv(program, GL_INFO_LOG_LENGTH, &log_length);
-        rc_gl_report_log(RC_STR("rc_gfx_render_pipeline_make: linking"), log_length, rc_glGetProgramInfoLog, program);
+        rc_gl_report_log(what, RC_STR("linking"), log_length, rc_glGetProgramInfoLog, program);
     }
 
     RC_ASSERT(linked);
@@ -154,6 +154,13 @@ static GLuint rc_gl_link(rc_gl_stage vertex, rc_gl_stage fragment)
     rc_glDeleteShader(vertex_shader);
     rc_glDeleteShader(fragment_shader);
     return program;
+}
+
+
+// stage's GLSL.
+static rc_str rc_gl_stage_code(rc_gl_stage stage)
+{
+    return rc_str_from_ptr((const char *)stage.program.code.data, stage.program.code.num);
 }
 
 
@@ -414,7 +421,7 @@ static rc_gl_formats rc_gl_target_formats(const rc_gfx_fragment_state *desc, rc_
 
         ended = ended || format == RC_GFX_TEXTURE_FORMAT_NONE;
         RC_ASSERT(!ended || format == RC_GFX_TEXTURE_FORMAT_NONE);
-        RC_ASSERT(ended || (format == RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM && rc_gl_has_float_output(fragment, i)));
+        RC_ASSERT(ended || (rc_gl_is_colour_format(format) && rc_gl_has_float_output(fragment, i)));
         targets.formats[i] = format;
     }
 
@@ -521,7 +528,7 @@ static uint32_t rc_gl_group_count(const rc_gl_layout *layout)
 // The GL program for vertex and fragment, with its uniform blocks pointed at layout's points.
 static GLuint rc_gl_make_program(rc_gl_stage vertex, rc_gl_stage fragment, const rc_gl_layout *layout)
 {
-    GLuint program = rc_gl_link(vertex, fragment);
+    GLuint program = rc_gl_program_make(rc_gl_stage_code(vertex), rc_gl_stage_code(fragment), RC_STR("rc_gfx_render_pipeline_make"));
 
     rc_gl_bind_blocks(program, vertex, layout);
     rc_gl_bind_blocks(program, fragment, layout);

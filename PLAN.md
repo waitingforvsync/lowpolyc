@@ -491,6 +491,8 @@ them (step 6a). What they show:
   generation moved on at present.
 - **`rc_gfx_surface_preferred_format()` returns a `uint8_t`**, as descriptors
   hold formats, so passing it on needs no cast.
+- **Colour space is WebGPU's**, formats and enums alike: see "Colour space"
+  below.
 - **`rc_app_quit(1)` after a failed `rc_gfx_init()`** stands in for
   `quitIfWebGPUNotAvailable`.
 - **Release destroys at once**, as WebGPU's `destroy` does, not dropping a
@@ -549,6 +551,79 @@ the matching is internal, and user code never sees it:
 - D3D's conventions are WebGPU's, so its HLSL needs neither the flip nor the
   depth remap. Vulkan's clip space is y down: a flip in the shader, or a
   negative viewport height.
+
+### Colour space
+
+The WebGPU spec is the baseline, so gfx has what it has with respect to colour
+space, and zero means its defaults:
+
+- **Formats**: `RGBA8_UNORM`, `BGRA8_UNORM`, their sRGB twins
+  (`RGBA8_UNORM_SRGB`, `BGRA8_UNORM_SRGB`), and `RGBA16_FLOAT`, beside
+  `DEPTH24_PLUS`. The BC, ETC2 and ASTC sRGB formats come with their
+  compression features, after step 7.
+- **View formats**: a texture (or the surface) may list its format's twin in
+  `view_formats`, and a view may then have either format (`format` in the view
+  desc, 0 for the texture's). Render passes and pipelines match on the view's
+  format, as WebGPU's do.
+- **The surface** is configured as WebGPU's canvas is: `format` is
+  `RGBA8_UNORM`, `BGRA8_UNORM` or `RGBA16_FLOAT`, never an sRGB format, with
+  `usage` and `view_formats`. `rc_gfx_surface_preferred_format()` is
+  `RGBA8_UNORM` on GL, as `getPreferredCanvasFormat()` is `rgba8unorm` or
+  `bgra8unorm`. What is drawn to it goes to the screen as it is, so blending
+  happens in sRGB, and the samples look exactly as WebGPU's do.
+- **Drawing in linear colour** is WebGPU's way: list the sRGB twin in the
+  surface's `view_formats` and draw through a view of it, so shaders, clear
+  colours and vertex colours are linear, blending and interpolation are right,
+  and the hardware encodes as it writes. `editor.c` does, and text (step 8)
+  will. (`colorSpace: "srgb-linear"` is the other way, with `RGBA16_FLOAT`.)
+- **Next (C2)**: the surface's `color_space` (`srgb`, `srgb-linear`,
+  `display-p3`, `display-p3-linear`, HTML's `PredefinedColorSpace`),
+  `tone_mapping` (`standard`, `extended`) and `alpha_mode` (`opaque`,
+  `premultiplied`), applied at present by the conversion draw. The window is
+  taken to be sRGB: `srgb-linear` encodes; `display-p3` converts the primaries
+  and clips natively, and in the browser may set the canvas's
+  `drawingBufferColorSpace` instead; `extended` behaves as `standard`, as
+  neither X11 nor WebGL2 portably shows HDR; `opaque` writes alpha 1.
+  `premultiplied` needs a WebGL context with alpha, and natively a 32-bit ARGB
+  visual and a compositor, chosen before configure, so the window would always
+  be ARGB (to verify).
+
+On GL:
+
+- **ES 3.0 and WebGL2 have no views of another format**, so a texture with a
+  twin has a GL texture for each encoding (`rc_gl_storage`), each made the
+  first time a render pass draws through a view of it, so one never drawn
+  through costs nothing (the editor's surface has only its sRGB one). The
+  contents are in the one drawn to last, and a pass that loads through a view
+  of the other copies them across first with a conversion draw (`gfx/gl/present.c`): a triangle
+  covering the target, whose fragment shader fetches each texel and encodes
+  (sRGB to plain) or decodes (plain to sRGB, which encodes as it writes). Every
+  byte survives both ways: all 256 values in every channel, on Mesa natively,
+  and in Chrome on the GPU (ANGLE over GL) and SwiftShader. An app that only
+  ever draws through one view never copies. Only the first mip is copied, as
+  only it can be drawn to so far; step 7 copies every mip, and makes sampling
+  read through the view's encoding.
+- **BGRA is held as RGBA**, as neither can draw to BGRA. Only copies between
+  textures and buffers (step 7) see the order of the bytes, and will swap it.
+- **`RGBA16_FLOAT`** needs `EXT_color_buffer_float` or
+  `EXT_color_buffer_half_float` to be drawn to, enabled at `rc_gfx_init` on
+  wasm; WebGPU can always draw to it, so without one, making such a texture
+  or surface is reported and asserts. Mesa (radeonsi) and Chrome (GPU and
+  SwiftShader) have it.
+- **Presenting** blits a plain 8-bit surface. A surface drawn through an sRGB
+  view can't be blitted: a blit from an `SRGB8_ALPHA8` texture to a
+  framebuffer that isn't sRGB decodes (measured on Mesa, and in Chrome on the
+  GPU and SwiftShader), the window's can't portably be sRGB in a browser
+  (Chromium has `drawingBufferStorage`, Firefox and Safari don't), and WebGL2
+  has no `EXT_texture_sRGB_decode` to turn that off. So it is drawn by a
+  conversion draw that encodes, flipped; an `RGBA16_FLOAT` surface is drawn by
+  one that converts nothing, as a blit can't go from float to 8 bits. The
+  encoding draw costs about 0.15 ms more than the blit at 1920x1080 on the
+  same Radeon: natively
+  0.7 to 1.0 ms against 0.55 to 0.9 ms (both noisier than in 6c), and in
+  Chrome 0.75 ms against 0.6 ms (a GPU timer query); on SwiftShader, 14 ms
+  against 9.5 ms. A WebGPU backend configures the canvas as given, and
+  Vulkan's swapchain can be sRGB itself.
 
 ### The GL backend
 
