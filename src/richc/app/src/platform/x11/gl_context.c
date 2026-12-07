@@ -334,6 +334,16 @@ void rc_gl_window_release(rc_gl_window *window, const rc_gl_context *context)
 }
 
 
+bool rc_gl_window_show_display_p3(rc_gl_window window, const rc_gl_context *context, bool p3)
+{
+    // X11 has no colour management, so the window is taken to be srgb, as displays mostly are
+    (void)window;
+    (void)context;
+    (void)p3;
+    return false;
+}
+
+
 void rc_gl_window_present(rc_gl_window window, const rc_gl_context *context)
 {
     RC_ASSERT(window.surface_);

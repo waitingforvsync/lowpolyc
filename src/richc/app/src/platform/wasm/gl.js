@@ -15,9 +15,13 @@ const GL_INFO_LOG_LENGTH = 0x8B84;
 // Make the context on canvas. Call bind with the instance before the module runs.
 export function createGl(canvas) {
     // WebGPU's canvas has no depth or stencil buffer and is not multisampled, so neither is ours.
-    // Not multisampled matters: the backend copies its own texture to it with blitFramebuffer.
+    // Not multisampled matters: the backend copies its own texture to it with blitFramebuffer. It
+    // has alpha, premultiplied, for a surface whose alpha mode is premultiplied; an opaque one
+    // writes alpha 1. So before the first present, or once the canvas is resized and until the
+    // next, the page shows through it, as through a WebGPU canvas not yet drawn to.
     const gl = canvas.getContext('webgl2', {
-        alpha: false,
+        alpha: true,
+        premultipliedAlpha: true,
         antialias: false,
         depth: false,
         stencil: false,
@@ -123,6 +127,18 @@ export function createGl(canvas) {
 
         // Enable the extension named at name, returning whether there is one
         gl_enable_extension: (name) => (gl.getExtension(cstringAt(name)) !== null ? 1 : 0),
+
+        // Tag the canvas as display-p3 if p3, or srgb, where the browser can, returning whether it
+        // is now display-p3. A browser without drawingBufferColorSpace would only gain a property.
+        // One that has it but ignores it can't be told apart; Chrome honours it.
+        gl_show_display_p3: (p3) => {
+            if (!('drawingBufferColorSpace' in WebGL2RenderingContext.prototype)) {
+                return 0;
+            }
+
+            gl.drawingBufferColorSpace = p3 ? 'display-p3' : 'srgb';
+            return gl.drawingBufferColorSpace === 'display-p3' ? 1 : 0;
+        },
 
         glActiveTexture: (texture) => gl.activeTexture(texture),
         glAttachShader: (program, shader) => gl.attachShader(objectOf(program), objectOf(shader)),

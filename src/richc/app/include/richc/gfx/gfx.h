@@ -109,6 +109,41 @@ typedef enum rc_gfx_texture_format {
 
 // ---- the surface ----
 
+// The colour space the surface's values are shown in: HTML's PredefinedColorSpace. srgb and
+// display-p3 values are encoded with sRGB's transfer function, the _linear ones not; display-p3's
+// primaries take in more colours than srgb's. The window shows srgb, or display-p3 where it can (a
+// canvas, in a browser with drawingBufferColorSpace), and colours outside what it shows are
+// clipped to it.
+typedef enum rc_gfx_color_space {
+    RC_GFX_COLOR_SPACE_SRGB = 0,
+    RC_GFX_COLOR_SPACE_SRGB_LINEAR,
+    RC_GFX_COLOR_SPACE_DISPLAY_P3,
+    RC_GFX_COLOR_SPACE_DISPLAY_P3_LINEAR
+} rc_gfx_color_space;
+
+// How the surface's values beyond what the display shows as white are shown: HTML's
+// CanvasToneMappingMode. STANDARD clamps them to it; EXTENDED shows them brighter, on a display
+// with headroom for it. No window richc draws to has any yet (neither X11 nor WebGL2 portably shows
+// HDR), so EXTENDED is shown as STANDARD.
+typedef enum rc_gfx_tone_mapping_mode {
+    RC_GFX_TONE_MAPPING_MODE_STANDARD = 0,
+    RC_GFX_TONE_MAPPING_MODE_EXTENDED
+} rc_gfx_tone_mapping_mode;
+
+// HTML's CanvasToneMapping.
+typedef struct rc_gfx_tone_mapping {
+    uint8_t mode;  // rc_gfx_tone_mapping_mode
+} rc_gfx_tone_mapping;
+
+// What the surface's alpha means: WebGPU's GPUCanvasAlphaMode. OPAQUE ignores it, showing the
+// colours as they are. PREMULTIPLIED takes the colours as multiplied by it already
+// (half-transparent red is 0.5, 0, 0, 0.5), and composites them over the page behind the canvas;
+// natively the window is the page, and black.
+typedef enum rc_gfx_alpha_mode {
+    RC_GFX_ALPHA_MODE_OPAQUE = 0,
+    RC_GFX_ALPHA_MODE_PREMULTIPLIED
+} rc_gfx_alpha_mode;
+
 // How the surface is set up: WebGPU's GPUCanvasConfiguration. Its size follows the window's, as a
 // canvas's texture follows the canvas.
 typedef struct rc_gfx_surface_desc {
@@ -122,11 +157,16 @@ typedef struct rc_gfx_surface_desc {
     // rc_gfx_texture_format: the formats views of each frame's texture may have besides format,
     // ended by the first NONE
     uint8_t view_formats[RC_GFX_MAX_VIEW_FORMATS];
+
+    uint8_t color_space;              // rc_gfx_color_space
+    rc_gfx_tone_mapping tone_mapping;
+    uint8_t alpha_mode;               // rc_gfx_alpha_mode
 } rc_gfx_surface_desc;
 
 // The best format for the surface, an rc_gfx_texture_format, as
-// navigator.gpu.getPreferredCanvasFormat() gives: RGBA8_UNORM or BGRA8_UNORM. Colours drawn to it
-// go to the screen as they are, as sRGB, so blending happens in sRGB. To work in linear colour
+// navigator.gpu.getPreferredCanvasFormat() gives: RGBA8_UNORM or BGRA8_UNORM. In the default srgb
+// colour space, colours drawn to it go to the screen as they are, as sRGB, so blending happens in
+// sRGB. To work in linear colour
 // instead, configure the surface with its sRGB twin in view_formats and draw through a view of
 // that, as WebGPU does. A uint8_t, as descriptors hold it.
 uint8_t rc_gfx_surface_preferred_format(void);

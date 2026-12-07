@@ -272,26 +272,41 @@ typedef struct rc_gl_framebuffer {
 
 // ---- the backend ----
 
-// The surface: its format and twin once configured, and the GL textures that hold each frame's
-// texture, kept from frame to frame (contents aside) and made again when the window's size or the
-// configuration changes.
+// The surface: its format, twin, colour space and alpha mode once configured, whether the window
+// shows display-p3, and the GL textures that hold each frame's texture, kept from frame to frame
+// (contents aside) and made again when the window's size or the configuration changes.
 typedef struct rc_gl_surface {
     rc_gl_storage storage;
     rc_vec2i size;
-    uint8_t format;  // rc_gfx_texture_format
-    uint8_t twin;    // rc_gfx_texture_format, or NONE
+    uint8_t format;       // rc_gfx_texture_format
+    uint8_t twin;         // rc_gfx_texture_format, or NONE
+    uint8_t color_space;  // rc_gfx_color_space
+    uint8_t alpha_mode;   // rc_gfx_alpha_mode
+
+    // Whether the window shows display-p3 rather than srgb, as a canvas can (gl_context.h)
+    bool window_p3;
 
     // This frame's texture, or none until render takes it
     rc_gfx_texture current;
 } rc_gl_surface;
 
-// What a conversion draw does to each texel's colour as it copies it to another texture.
-typedef enum rc_gl_conversion {
-    RC_GL_CONVERSION_NONE = 0,  // nothing
-    RC_GL_CONVERSION_ENCODE,    // encode it as sRGB: from an sRGB texture, which decodes when read
-    RC_GL_CONVERSION_DECODE,    // decode it: to an sRGB texture, which encodes as it's written
-    RC_GL_CONVERSION_COUNT
+// What a conversion draw does to each texel as it copies it to another texture: it takes the
+// value WebGPU's texture holds (encoding it again if the source is sRGB, which decodes when read),
+// converts it from color_space to the colour space the target shows, srgb or display-p3, and
+// writes it (decoding it if the target is sRGB, which encodes when written). Copying between a
+// texture's GL textures converts nothing but the encodings; presenting converts to the window's.
+typedef struct rc_gl_conversion {
+    bool srgb_source;
+    bool srgb_target;
+    uint8_t color_space;  // rc_gfx_color_space of the source's values
+    bool target_p3;       // the target shows display-p3, not srgb
+    bool premultiplied;   // the colours are multiplied by alpha, so are divided by it to convert
+    bool opaque;          // alpha is written as 1
+    bool flip;            // row 0 goes to the target's last row
 } rc_gl_conversion;
+
+// How many different conversions there are: 2 ways for each bool, 4 colour spaces.
+#define RC_GL_CONVERSIONS 256
 
 // Everything the backend holds for the device. {0} is no device.
 typedef struct rc_gl_backend {
@@ -318,9 +333,9 @@ typedef struct rc_gl_backend {
 
     rc_gl_surface surface;
 
-    // The programs for conversion draws, by rc_gl_conversion and whether they flip, each made the
-    // first time it is needed
-    GLuint conversion_programs[RC_GL_CONVERSION_COUNT][2];
+    // The programs for conversion draws, by rc_gl_conversion_index, each made the first time it is
+    // needed
+    GLuint conversion_programs[RC_GL_CONVERSIONS];
 
     // Whether RGBA16_FLOAT can be drawn to: ES 3.0 and WebGL2 need EXT_color_buffer_float or
     // EXT_color_buffer_half_float
@@ -380,6 +395,20 @@ static inline bool rc_gl_is_colour_format(uint8_t format)
     }
 }
 
+// Whether color_space, an rc_gfx_color_space, holds linear values, not ones encoded with sRGB's
+// transfer function. The conversion shader's LINEAR_SPACE says the same.
+static inline bool rc_gl_is_linear_space(uint8_t color_space)
+{
+    return color_space == RC_GFX_COLOR_SPACE_SRGB_LINEAR || color_space == RC_GFX_COLOR_SPACE_DISPLAY_P3_LINEAR;
+}
+
+// Whether color_space, an rc_gfx_color_space, has display-p3's primaries. The conversion shader's
+// P3_SPACE says the same.
+static inline bool rc_gl_is_p3_space(uint8_t color_space)
+{
+    return color_space == RC_GFX_COLOR_SPACE_DISPLAY_P3 || color_space == RC_GFX_COLOR_SPACE_DISPLAY_P3_LINEAR;
+}
+
 // Whether a view of format, an rc_gfx_texture_format, may be made of the texture t: format is its
 // own, or its twin, if it listed it.
 static inline bool rc_gl_is_view_format_of(uint8_t format, const rc_gl_texture *t)
@@ -392,9 +421,9 @@ static inline bool rc_gl_is_view_format_of(uint8_t format, const rc_gl_texture *
 // doesn't.
 GLuint rc_gl_texture_name_for(rc_gfx_texture texture, uint8_t view_format, bool keep);
 
-// Copy the GL texture source, of size pixels, to the framebuffer bound for drawing, converting its
-// colours, and flipped if flip. Only its first mip is copied.
-void rc_gl_convert(GLuint source, rc_vec2i size, rc_gl_conversion conversion, bool flip);
+// Copy the GL texture source, of size pixels, to the framebuffer bound for drawing, as conversion
+// says. Only its first mip is copied.
+void rc_gl_convert(GLuint source, rc_vec2i size, rc_gl_conversion conversion);
 
 // The framebuffer drawing to the GL textures color and depth (0 for none), made the first time.
 GLuint rc_gl_framebuffer_for(GLuint color, GLuint depth);

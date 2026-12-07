@@ -569,24 +569,39 @@ space, and zero means its defaults:
   `RGBA8_UNORM`, `BGRA8_UNORM` or `RGBA16_FLOAT`, never an sRGB format, with
   `usage` and `view_formats`. `rc_gfx_surface_preferred_format()` is
   `RGBA8_UNORM` on GL, as `getPreferredCanvasFormat()` is `rgba8unorm` or
-  `bgra8unorm`. What is drawn to it goes to the screen as it is, so blending
-  happens in sRGB, and the samples look exactly as WebGPU's do.
+  `bgra8unorm`. In the default srgb colour space, what is drawn to it goes to
+  the screen as it is, so blending happens in sRGB, and the samples look
+  exactly as WebGPU's do.
 - **Drawing in linear colour** is WebGPU's way: list the sRGB twin in the
   surface's `view_formats` and draw through a view of it, so shaders, clear
   colours and vertex colours are linear, blending and interpolation are right,
   and the hardware encodes as it writes. `editor.c` does, and text (step 8)
   will. (`colorSpace: "srgb-linear"` is the other way, with `RGBA16_FLOAT`.)
-- **Next (C2)**: the surface's `color_space` (`srgb`, `srgb-linear`,
-  `display-p3`, `display-p3-linear`, HTML's `PredefinedColorSpace`),
-  `tone_mapping` (`standard`, `extended`) and `alpha_mode` (`opaque`,
-  `premultiplied`), applied at present by the conversion draw. The window is
-  taken to be sRGB: `srgb-linear` encodes; `display-p3` converts the primaries
-  and clips natively, and in the browser may set the canvas's
-  `drawingBufferColorSpace` instead; `extended` behaves as `standard`, as
-  neither X11 nor WebGL2 portably shows HDR; `opaque` writes alpha 1.
-  `premultiplied` needs a WebGL context with alpha, and natively a 32-bit ARGB
-  visual and a compositor, chosen before configure, so the window would always
-  be ARGB (to verify).
+- **The surface's colour space, tone mapping and alpha mode**: `color_space`
+  (`srgb`, `srgb-linear`, `display-p3`, `display-p3-linear`: HTML's
+  `PredefinedColorSpace`), `tone_mapping.mode` (`standard`, `extended`) and
+  `alpha_mode` (`opaque`, `premultiplied`), zero being WebGPU's defaults
+  (`srgb`, `standard`, `opaque`). They say how the surface's values are shown,
+  so they act at present (below).
+  - The window shows srgb, or display-p3 where it can: a canvas, where the
+    browser has `drawingBufferColorSpace` (Chrome does), which is set at
+    configure for the display-p3 spaces, and for `RGBA16_FLOAT`, whose srgb
+    values can lie outside srgb's gamut (HTML's example: srgb 1.035, -0.175,
+    -0.140 shows on display-p3 as 0.948, 0.106, 0.01). Natively X11 has no
+    colour management, so the window is taken to be srgb, as displays mostly
+    are.
+  - Colours outside the window's gamut are clipped (HTML leaves how they are
+    brought in to the implementation; CSS maps them more gently). `extended`
+    is shown as `standard`: neither X11 nor WebGL2 portably shows HDR, so
+    there is no headroom to show brighter values in. (WebGPU expects an
+    implementation that can't to leave `toneMapping` out of
+    `getConfiguration()`; there is no `getConfiguration` yet, nor
+    `unconfigure`.)
+  - `opaque` shows alpha as 1. `premultiplied` composites over what is behind
+    the canvas, so the WebGL context has alpha, premultiplied, and an opaque
+    surface writes alpha 1. Natively the window is the page, and black: a
+    transparent window (a 32-bit ARGB visual and a compositor, chosen before
+    the window opens) would be an `rc_app_desc` option, if ever wanted.
 
 On GL:
 
@@ -595,33 +610,45 @@ On GL:
   first time a render pass draws through a view of it, so one never drawn
   through costs nothing (the editor's surface has only its sRGB one). The
   contents are in the one drawn to last, and a pass that loads through a view
-  of the other copies them across first with a conversion draw (`gfx/gl/present.c`): a triangle
-  covering the target, whose fragment shader fetches each texel and encodes
-  (sRGB to plain) or decodes (plain to sRGB, which encodes as it writes). Every
-  byte survives both ways: all 256 values in every channel, on Mesa natively,
-  and in Chrome on the GPU (ANGLE over GL) and SwiftShader. An app that only
-  ever draws through one view never copies. Only the first mip is copied, as
-  only it can be drawn to so far; step 7 copies every mip, and makes sampling
-  read through the view's encoding.
+  of the other copies them across first with a conversion draw
+  (`gfx/gl/present.c`): a triangle covering the target, whose fragment shader
+  fetches each texel and encodes (sRGB to plain) or decodes (plain to sRGB,
+  which encodes as it writes). Every byte survives both ways: all 256 values
+  in every channel, on Mesa natively, and in Chrome on the GPU (ANGLE over GL)
+  and SwiftShader. An app that only ever draws through one view never copies.
+  Only the first mip is copied, as only it can be drawn to so far; step 7
+  copies every mip, and makes sampling read through the view's encoding.
 - **BGRA is held as RGBA**, as neither can draw to BGRA. Only copies between
   textures and buffers (step 7) see the order of the bytes, and will swap it.
 - **`RGBA16_FLOAT`** needs `EXT_color_buffer_float` or
   `EXT_color_buffer_half_float` to be drawn to, enabled at `rc_gfx_init` on
-  wasm; WebGPU can always draw to it, so without one, making such a texture
-  or surface is reported and asserts. Mesa (radeonsi) and Chrome (GPU and
+  wasm; WebGPU can always draw to it, so without one, making such a texture or
+  surface is reported and asserts. Mesa (radeonsi) and Chrome (GPU and
   SwiftShader) have it.
-- **Presenting** blits a plain 8-bit surface. A surface drawn through an sRGB
-  view can't be blitted: a blit from an `SRGB8_ALPHA8` texture to a
-  framebuffer that isn't sRGB decodes (measured on Mesa, and in Chrome on the
-  GPU and SwiftShader), the window's can't portably be sRGB in a browser
-  (Chromium has `drawingBufferStorage`, Firefox and Safari don't), and WebGL2
-  has no `EXT_texture_sRGB_decode` to turn that off. So it is drawn by a
-  conversion draw that encodes, flipped; an `RGBA16_FLOAT` surface is drawn by
-  one that converts nothing, as a blit can't go from float to 8 bits. The
-  encoding draw costs about 0.15 ms more than the blit at 1920x1080 on the
-  same Radeon: natively
-  0.7 to 1.0 ms against 0.55 to 0.9 ms (both noisier than in 6c), and in
-  Chrome 0.75 ms against 0.6 ms (a GPU timer query); on SwiftShader, 14 ms
+- **Presenting** blits a plain 8-bit surface whose colours need no converting
+  (srgb shown as srgb, or display-p3 as display-p3), then sets the window's
+  alpha to 1 if opaque. Everything else is a conversion draw, which takes the
+  value WebGPU's texture holds, undoes premultiplying, decodes it to linear if
+  its space is encoded, converts the primaries (the CSS Color 4 matrices,
+  derived again from the primaries), clamps, encodes, premultiplies again, and
+  writes alpha 1 if opaque. sRGB's transfer function is extended to negative
+  values by symmetry, as CSS's is, for `RGBA16_FLOAT`'s values outside the
+  gamut. Checked natively against values computed apart (within one step of 8
+  bits, at a tie), and in Chrome: a display-p3 canvas drawn into an srgb 2D
+  canvas reads back as the native conversion does (138, 59, 198 for the
+  display-p3 colour 0.5, 0.25, 0.75), premultiplied composites over the page,
+  and opaque shows black where WebGPU's helloTriangle clears to transparent. A
+  surface drawn through an sRGB view can't be blitted: a blit from an
+  `SRGB8_ALPHA8` texture to a framebuffer that isn't sRGB decodes (measured on
+  Mesa, and in Chrome on the GPU and SwiftShader), the window's can't portably
+  be sRGB in a browser (Chromium has `drawingBufferStorage`, Firefox and
+  Safari don't), and WebGL2 has no `EXT_texture_sRGB_decode` to turn that off.
+  So it is drawn by a conversion draw that encodes, flipped; an `RGBA16_FLOAT`
+  surface always is, as a blit can't go from float to 8 bits. The encoding
+  draw costs about 0.15 ms more than the blit at 1920x1080 on the same Radeon:
+  natively 0.7 to 1.0 ms against 0.55 to 0.9 ms (both noisier than in 6c, and
+  in a later run all three, blit, blit and alpha, and draw, near 1.1 ms), and
+  in Chrome 0.75 ms against 0.6 ms (a GPU timer query); on SwiftShader, 14 ms
   against 9.5 ms. A WebGPU backend configures the canvas as given, and
   Vulkan's swapchain can be sRGB itself.
 

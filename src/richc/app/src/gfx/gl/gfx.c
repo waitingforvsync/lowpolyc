@@ -360,6 +360,20 @@ static void rc_gl_check_drawable(uint8_t format, rc_str where)
 
 // ---- the surface ----
 
+// Have the window show colours as display-p3 if it can and the surface has colours outside srgb
+// to show: its colour space is a display-p3 one, or it is RGBA16_FLOAT, whose srgb values can go
+// beyond srgb's gamut. Otherwise as srgb, which an 8-bit srgb surface is blitted to as it is.
+// Returns whether it shows display-p3. Tone mapping needs nothing: EXTENDED is shown as STANDARD,
+// as no window can show more (gfx.h), and both clamp to the window's range.
+static bool rc_gl_shows_display_p3(uint8_t color_space, uint8_t format)
+{
+    rc_gl_backend *b = &rc_gl_the_backend;
+    bool wide = rc_gl_is_p3_space(color_space) || format == RC_GFX_TEXTURE_FORMAT_RGBA16_FLOAT;
+
+    return rc_gl_window_show_display_p3(b->window, &b->context, wide);
+}
+
+
 uint8_t rc_gfx_surface_preferred_format(void)
 {
     RC_ASSERT(rc_gl_the_backend.initialised);
@@ -391,6 +405,9 @@ void rc_gfx_surface_configure(const rc_gfx_surface_desc *desc)
     // Never an sRGB format, as in WebGPU: an sRGB view format instead
     RC_ASSERT(rc_gl_is_surface_format(desc->format));
     RC_ASSERT(desc->usage == 0 || desc->usage == RC_GFX_TEXTURE_USAGE_RENDER_ATTACHMENT);
+    RC_ASSERT(desc->color_space <= RC_GFX_COLOR_SPACE_DISPLAY_P3_LINEAR);
+    RC_ASSERT(desc->tone_mapping.mode <= RC_GFX_TONE_MAPPING_MODE_EXTENDED);
+    RC_ASSERT(desc->alpha_mode <= RC_GFX_ALPHA_MODE_PREMULTIPLIED);
     rc_gl_check_drawable(desc->format, RC_STR("rc_gfx_surface_configure"));
 
     // Configured again between frames differently, the next frame's GL textures are made anew
@@ -403,6 +420,9 @@ void rc_gfx_surface_configure(const rc_gfx_surface_desc *desc)
 
     s->format = desc->format;
     s->twin = twin;
+    s->color_space = desc->color_space;
+    s->alpha_mode = desc->alpha_mode;
+    s->window_p3 = rc_gl_shows_display_p3(desc->color_space, desc->format);
 }
 
 
@@ -509,10 +529,13 @@ rc_gfx_texture_view rc_gfx_texture_view_make(rc_gfx_texture texture, const rc_gf
 // Give the GL texture of encoding t's contents, from the one holding them.
 static void rc_gl_move_contents(const rc_gl_texture *t, rc_gl_encoding encoding)
 {
-    rc_gl_conversion conversion = encoding == RC_GL_ENCODING_SRGB ? RC_GL_CONVERSION_DECODE : RC_GL_CONVERSION_ENCODE;
+    rc_gl_conversion conversion = {
+        .srgb_source = t->storage.current == RC_GL_ENCODING_SRGB,
+        .srgb_target = encoding == RC_GL_ENCODING_SRGB
+    };
 
     rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_framebuffer_for(t->storage.names[encoding], 0));
-    rc_gl_convert(t->storage.names[t->storage.current], t->size, conversion, false);
+    rc_gl_convert(t->storage.names[t->storage.current], t->size, conversion);
 }
 
 

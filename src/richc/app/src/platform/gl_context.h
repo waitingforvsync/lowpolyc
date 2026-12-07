@@ -47,6 +47,11 @@ rc_gl_window rc_gl_window_make(const rc_gl_context *context);
 // Stop drawing to the window and zero it.
 void rc_gl_window_release(rc_gl_window *window, const rc_gl_context *context);
 
+// Have the window show what is drawn as display-p3 if p3, or as srgb, returning whether it now
+// takes what is drawn as display-p3. A canvas does where the browser has drawingBufferColorSpace
+// (whether the browser then honours it can't be asked; Chrome does); a native window never does.
+bool rc_gl_window_show_display_p3(rc_gl_window window, const rc_gl_context *context, bool p3);
+
 // Show what has been drawn, waiting for the display.
 void rc_gl_window_present(rc_gl_window window, const rc_gl_context *context);
 

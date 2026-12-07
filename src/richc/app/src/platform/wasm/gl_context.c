@@ -73,6 +73,19 @@ void rc_gl_window_release(rc_gl_window *window, const rc_gl_context *context)
 }
 
 
+// Set the canvas's drawingBufferColorSpace to display-p3 if p3, or srgb, returning whether it is
+// now display-p3.
+__attribute__((import_module("richc"), import_name("gl_show_display_p3")))
+bool rc_wasm_gl_show_display_p3_(bool p3);
+
+
+bool rc_gl_window_show_display_p3(rc_gl_window window, const rc_gl_context *context, bool p3)
+{
+    RC_ASSERT(window.surface_ && context->context_);
+    return rc_wasm_gl_show_display_p3_(p3);
+}
+
+
 void rc_gl_window_present(rc_gl_window window, const rc_gl_context *context)
 {
     // The browser shows the canvas when the animation frame callback returns, at the display's
