@@ -58,7 +58,9 @@ typedef char GLchar;
 #define GL_SCISSOR_TEST 0x0C11
 #define GL_TEXTURE_2D 0x0DE1
 #define GL_TEXTURE0 0x84C0
+#define GL_UNSIGNED_BYTE 0x1401
 #define GL_FLOAT 0x1406
+#define GL_RGBA 0x1908
 #define GL_NEAREST 0x2600
 
 #define GL_COLOR_BUFFER_BIT 0x00004000
@@ -139,6 +141,7 @@ typedef char GLchar;
     X(GLuint, glGetUniformBlockIndex, (GLuint program, const GLchar *name)) \
     X(void, glInvalidateFramebuffer, (GLenum target, GLsizei num_attachments, const GLenum *attachments)) \
     X(void, glLinkProgram, (GLuint program)) \
+    X(void, glReadPixels, (GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels)) \
     X(void, glShaderSource, (GLuint shader, GLsizei count, const GLchar *const *string, const GLint *length)) \
     X(void, glTexStorage2D, (GLenum target, GLsizei levels, GLenum internal_format, GLsizei width, GLsizei height)) \
     X(void, glUniformBlockBinding, (GLuint program, GLuint block_index, GLuint block_binding)) \

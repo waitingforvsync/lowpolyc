@@ -594,6 +594,8 @@ The headers keep their names under `richc/math/`, and their arrays under
     invalid one.
   - The vector and rational cases are unchanged. `test.h` no longer brings in
     `<math.h>`.
+- **New:** `rc_test_skip(reason)`, which leaves the running test and reports it
+  as skipped, for a test that can't run where it is (one needing a GPU, say).
 - **`RC_TEST_STEP_SKIP`** needs the group to define both `INIT` and `DEINIT`.
 - **A skipped test is marked by `.skip = true`** in its `rc_test`, not by a
   `NULL` function.

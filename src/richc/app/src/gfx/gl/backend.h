@@ -316,6 +316,12 @@ typedef struct rc_gl_backend {
     rc_gl_window window;
     rc_arena arena;
 
+    // With no window (gfx/headless.h), the size it stands in for, and the GL texture and
+    // framebuffer present draws to in its place; the framebuffer is 0, the window's, otherwise
+    rc_vec2i headless_size;
+    GLuint stand_in;
+    GLuint window_framebuffer;
+
     rc_genpool_gl_texture textures;
     rc_genpool_gl_buffer buffers;
     rc_genpool_gl_shader_module shader_modules;

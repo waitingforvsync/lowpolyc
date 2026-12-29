@@ -4,6 +4,7 @@
 // framebuffers render passes draw to. backend.h says how the backend fits together.
 
 #include "gfx/gl/backend.h"
+#include "gfx/headless.h"
 #include "richc/app/app.h"
 #include "richc/print.h"
 
@@ -72,9 +73,10 @@ static bool rc_gl_has_float_attachments(const rc_gl_context *context)
 }
 
 
-// The device, on context and the window: everything else starts empty. GL dithers colour by
-// default, which WebGPU never does, so it is turned off for good.
-static void rc_gl_backend_start(rc_gl_context context, rc_gl_window window)
+// The device, on context and the window, or with no window if headless_size isn't zero:
+// everything else starts empty. GL dithers colour by default, which WebGPU never does, so it is
+// turned off for good.
+static void rc_gl_backend_start(rc_gl_context context, rc_gl_window window, rc_vec2i headless_size)
 {
     RC_ASSERT(rc_gl_uniform_alignment_fits());
     rc_glDisable(GL_DITHER);
@@ -83,6 +85,7 @@ static void rc_gl_backend_start(rc_gl_context context, rc_gl_window window)
         .context = context,
         .window = window,
         .arena = rc_arena_make_default(),
+        .headless_size = headless_size,
         .float_attachments = rc_gl_has_float_attachments(&context)
     };
 }
@@ -104,7 +107,7 @@ static bool rc_gl_backend_start_on(rc_gl_context context)
         return false;
     }
 
-    rc_gl_backend_start(context, window);
+    rc_gl_backend_start(context, window, (rc_vec2i) {0});
     return true;
 }
 
@@ -370,6 +373,11 @@ static bool rc_gl_shows_display_p3(uint8_t color_space, uint8_t format)
     rc_gl_backend *b = &rc_gl_the_backend;
     bool wide = rc_gl_is_p3_space(color_space) || format == RC_GFX_TEXTURE_FORMAT_RGBA16_FLOAT;
 
+    // What stands in for a window is srgb
+    if (b->stand_in) {
+        return false;
+    }
+
     return rc_gl_window_show_display_p3(b->window, &b->context, wide);
 }
 
@@ -426,6 +434,15 @@ void rc_gfx_surface_configure(const rc_gfx_surface_desc *desc)
 }
 
 
+// The size of the window, or of what stands in for it with no window.
+static rc_vec2i rc_gl_window_size(void)
+{
+    rc_gl_backend *b = &rc_gl_the_backend;
+
+    return b->stand_in ? b->headless_size : rc_app_size();
+}
+
+
 rc_gfx_texture rc_gfx_surface_current_texture(void)
 {
     rc_gl_backend *b = &rc_gl_the_backend;
@@ -434,7 +451,7 @@ rc_gfx_texture rc_gfx_surface_current_texture(void)
     RC_ASSERT(s->format != RC_GFX_TEXTURE_FORMAT_NONE);
     if (rc_gfx_texture_is_none(s->current)) {
         // A window with no area still has a texture, of one pixel
-        rc_vec2i size = rc_vec2i_component_max(rc_app_size(), rc_vec2i_make(1, 1));
+        rc_vec2i size = rc_vec2i_component_max(rc_gl_window_size(), rc_vec2i_make(1, 1));
 
         if (!rc_vec2i_is_equal(size, s->size)) {
             rc_gl_release_storage(&s->storage);
@@ -685,4 +702,98 @@ void rc_gfx_queue_write_buffer(rc_gfx_buffer buffer, uint32_t offset, rc_view_by
     // submitted after see the new
     rc_glBindBuffer(GL_COPY_WRITE_BUFFER, b.name);
     rc_glBufferSubData(GL_COPY_WRITE_BUFFER, (GLintptr)offset, (GLsizeiptr)data.num, data.data);
+}
+
+
+// ---- with no window ----
+
+bool rc_gfx_init_headless(rc_vec2i size)
+{
+    rc_gl_backend *b = &rc_gl_the_backend;
+
+    RC_ASSERT(!b->initialised);
+    RC_ASSERT(size.x > 0 && size.y > 0);
+
+    rc_gl_context context = rc_gl_context_make_headless();
+
+    if (!context.context_) {
+        return false;
+    }
+
+    if (!rc_gl_load_all(&context)) {
+        rc_gl_context_release(&context);
+        return false;
+    }
+
+    rc_gl_backend_start(context, (rc_gl_window) {0}, size);
+    b->stand_in = rc_gl_make_texture(GL_RGBA8, size, 1);
+    b->window_framebuffer = rc_gl_framebuffer_for(b->stand_in, 0);
+    return true;
+}
+
+
+// Read row (from GL's row 0, at the bottom) of the RGBA8 framebuffer bound for reading, as wide as
+// image, into image's row at.
+static void rc_gl_read_row(rc_image image, int32_t row, int32_t at)
+{
+    rc_glReadPixels(0, row, image.size.x, 1, GL_RGBA, GL_UNSIGNED_BYTE, rc_image_row(image, at).data);
+}
+
+
+// Swap red and blue in each of image's pixels, from the RGBA GL holds a BGRA texture's as to the
+// BGRA WebGPU's bytes are.
+static void rc_gl_swap_red_and_blue(rc_image image)
+{
+    for (int32_t y = 0; y < image.size.y; y++) {
+        uint8_t *row = rc_image_row(image, y).data;
+
+        for (int32_t x = 0; x < image.size.x; x++) {
+            uint8_t red = row[4 * x];
+
+            row[4 * x] = row[4 * x + 2];
+            row[4 * x + 2] = red;
+        }
+    }
+}
+
+
+rc_image rc_gfx_read_surface(rc_arena *arena)
+{
+    rc_gl_backend *b = &rc_gl_the_backend;
+    rc_gl_texture t = rc_genpool_gl_texture_get(&b->textures, b->surface.current);
+    rc_image image = rc_image_make_zero(t.size, RC_PIXEL_FORMAT_RGBA8, arena);
+
+    RC_ASSERT(t.format != RC_GFX_TEXTURE_FORMAT_RGBA16_FLOAT);
+    if (!t.defined) {
+        return image;
+    }
+
+    // GL's row 0 holds WebGPU's top row, as vertex shaders flip y
+    rc_glBindFramebuffer(GL_READ_FRAMEBUFFER, rc_gl_framebuffer_for(t.storage.names[t.storage.current], 0));
+    for (int32_t y = 0; y < t.size.y; y++) {
+        rc_gl_read_row(image, y, y);
+    }
+
+    if (t.format == RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM || t.format == RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM_SRGB) {
+        rc_gl_swap_red_and_blue(image);
+    }
+
+    return image;
+}
+
+
+rc_image rc_gfx_read_window(rc_arena *arena)
+{
+    rc_gl_backend *b = &rc_gl_the_backend;
+    rc_image image = rc_image_make_zero(b->headless_size, RC_PIXEL_FORMAT_RGBA8, arena);
+
+    RC_ASSERT(b->stand_in);
+
+    // A window's row 0 is at the bottom
+    rc_glBindFramebuffer(GL_READ_FRAMEBUFFER, b->window_framebuffer);
+    for (int32_t y = 0; y < image.size.y; y++) {
+        rc_gl_read_row(image, image.size.y - 1 - y, y);
+    }
+
+    return image;
 }

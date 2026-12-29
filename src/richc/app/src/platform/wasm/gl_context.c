@@ -31,6 +31,15 @@ rc_gl_context rc_gl_context_make(void)
 }
 
 
+rc_gl_context rc_gl_context_make_headless(void)
+{
+    // The page's context draws to a canvas, which tests just don't present
+    uint32_t id = rc_wasm_gl_context_id_();
+
+    return (rc_gl_context) {.context_ = (void *)(uintptr_t)id};
+}
+
+
 void rc_gl_context_release(rc_gl_context *context)
 {
     // The context belongs to the page, which keeps it

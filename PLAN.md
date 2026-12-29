@@ -56,8 +56,9 @@ low-level piece arrives when something above it needs it.
 - **Later backends sit behind the same API**, with no change to lowpoly:
   WebGPU in the browser, and Vulkan natively.
 - **Windowing is X11 through Xlib for now.** It runs under XWayland on a
-  Wayland session. EGL also works on Wayland, so a native Wayland backend can
-  reuse the GL context code.
+  Wayland session. Native Wayland comes later (see After milestone 1), chosen
+  at run time in the same build, never as a build of its own; EGL works on
+  both, so the GL context code is shared.
 
 ### Layout
 
@@ -174,7 +175,30 @@ What lowpoly needs next sets the order. Likely:
 - Rendering on its own thread, chosen through `rc_app_desc`: natively a
   thread, and in the browser a worker given the canvas with
   `transferControlToOffscreen` (the wasm threads build only).
-- Wayland, Windows and macOS. On Windows, `RC_MAIN` defines `WinMain`.
+- **Wayland, where it is available, chosen at run time.** One Linux build has
+  both X11 and Wayland: `rc_app_run` uses Wayland when `WAYLAND_DISPLAY` is
+  set and its libraries load, and X11 otherwise (XWayland included), with an
+  environment variable to force either for testing. So the Wayland libraries
+  are loaded with `dlopen` and never linked, and their functions and the
+  protocol glue are declared by hand, as `gl.h` declares GL's: no Wayland
+  headers or `wayland-scanner` at build time, and a binary that starts where
+  Wayland isn't installed. (X11's libraries could go the same way, so a
+  Wayland-only system needs no libX11; to decide then.)
+  - Behind `rc_app_run`, each windowing platform fills the same private
+    interface (open the window, take its events, wait, close), chosen when the
+    app starts; the frame loop (`loop.c`), keys (`keys.c`) and the GL backend
+    stay shared. EGL's display comes from `eglGetPlatformDisplay` with the
+    platform's display, and the window from `wl_egl_window` or the X window.
+  - What Wayland needs that X11 doesn't (to check against the protocols when
+    it is built): `xdg_shell` toplevels; decorations through
+    `xdg-decoration` where the compositor draws them (KDE, wlroots), and drawn
+    by the client where it doesn't (GNOME), through `libdecor` or our own;
+    `libxkbcommon` for the keymap the compositor sends, with key repeat done
+    by the client at the rate it gives; `wl_pointer` axis events for the
+    wheel; cursors through `libwayland-cursor`; the configure and ack dance
+    for resizes, with no `_NET_WM_SYNC_REQUEST`; frame callbacks for pacing;
+    and no `WM_STATE`, so being hidden has to be inferred.
+- Windows and macOS. On Windows, `RC_MAIN` defines `WinMain`.
 - `RC_MAIN` passing the program's arguments to its function, as `rc_view_str`:
   the command line natively, and the page URL's parameters in the browser.
   lowpoly's entry points (`native/main.c`, `wasm/main.c`) move to `RC_MAIN`
@@ -727,15 +751,32 @@ notice.
 
 ### Testing
 
-- **Unit tests needing no GPU**, in `richc_app_test`: what gets recorded,
-  `'auto'` layouts from packages, slot to binding point assignment, and
-  descriptor defaults.
-- **Pixel tests** reading the surface texture back through a private hook:
-  natively on headless EGL (Mesa's software renderer, where installed), and on
-  wasm in headless Chrome. Software renderers differ at edges, so the tests
-  check points well inside and outside each shape rather than hash images.
-  One draws overlapping shapes without culling, since the culled cube looks
-  the same whichever way depth runs.
+- **Pixel tests** (`test/test_gfx.c`), drawing on a device with no window
+  through a private hook (`src/gfx/headless.h`): `rc_gfx_init_headless`
+  makes it, natively on EGL's surfaceless platform (whichever vendor's EGL
+  has it: Mesa's, NVIDIA's) and on wasm on the page's WebGL2 context; present
+  draws to a texture standing in for the window; `rc_gfx_read_surface` and
+  `rc_gfx_read_window` read back the surface's texture, as WebGPU lays it out,
+  and what present showed. Where there is no GL (node, or no EGL) the tests
+  skip at run time (`rc_test_skip`, added to core for them). Renderers differ
+  at edges, so they check points well inside and outside each shape rather
+  than hash images, and colours whose results lie clear of rounding ties.
+  They cover orientation and winding (culling both ways round), depth (the
+  nearer of two overlapping shapes whichever is drawn first, and depth
+  outside WebGPU's 0 to 1 clipped), instancing, bind groups (an empty group 0
+  and uniform offsets), load and store ops, sRGB views and the copy between a
+  texture's GL textures, BGRA's byte order, and present: the flip, alpha
+  modes, colour spaces and a float surface.
+- **Run on** NVIDIA's and Mesa's EGL (radeonsi and llvmpipe) natively, and
+  SwiftShader in Chrome (`run_wasm_tests_chrome.mjs` gives its page a WebGL2
+  canvas). They found an NVIDIA quirk, worked round in `present.c`:
+  invalidating a framebuffer bound for reading drops work still to be done in
+  the one bound for drawing (the clear that makes the window opaque, and the
+  conversion draw that shows the surface), so present invalidates through the
+  drawing binding. CI checks that the gfx tests drew rather than skipped.
+- What has no pixel to show (recording, layouts, binding points) is covered by
+  the draws that depend on it, not by tests of the backend's private
+  functions.
 - The examples, run by hand natively and in the browser.
 
 ### Steps
@@ -761,7 +802,7 @@ Each followed by an adversarial review.
   tested by the first sample that uses them. A `first_instance` other than 0
   stays asserted until something needs it: supporting it needs to know
   whether a shader reads `instance_index`, which packages don't record.)
-- **6e. The tests above.**
+- **6e. The tests above** (done).
 
 Step 7 then brings textures, samplers, `write_texture` and blending, proven
 with `texturedCube`.

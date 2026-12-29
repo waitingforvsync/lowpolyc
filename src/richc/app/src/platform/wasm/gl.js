@@ -225,6 +225,14 @@ export function createGl(canvas) {
             gl.invalidateFramebuffer(target, Array.from(new Uint32Array(memory.buffer, attachments >>> 0, count >>> 0)));
         },
         glLinkProgram: (program) => gl.linkProgram(objectOf(program)),
+        glReadPixels: (x, y, width, height, format, type, pixels) => {
+            // Read into a buffer of its own, as WebGL may refuse a view of shared memory. Only RGBA
+            // bytes are read, 4 a pixel.
+            const bytes = new Uint8Array(width * height * 4);
+
+            gl.readPixels(x, y, width, height, format, type, bytes);
+            new Uint8Array(memory.buffer, pixels >>> 0, bytes.length).set(bytes);
+        },
         glShaderSource: (shader, count, strings, lengths) => {
             // Every caller passes lengths, as our strings have no terminator
             console.assert(lengths !== 0, 'glShaderSource: no lengths');

@@ -21,6 +21,7 @@
 //   RC_CHECK_TRUE(a), RC_CHECK_FALSE(a)
 //
 //   rc_test_try(fn, context)   call fn(context), false if it left through rc_test_bail
+//   rc_test_skip(reason)       leave the test, reported as skipped, for what it needs and lacks
 //
 // A failing check prints file:line and the actual value, then abandons the test.
 //
@@ -226,6 +227,11 @@ bool rc_test_try(void (*fn)(void *), void *context);
 
 // Leave the rc_test_try this is called within.
 RC_NORETURN void rc_test_bail(void);
+
+// Leave the running test, which is reported as skipped, with reason after it: for a test that
+// can't run here, as when it needs a GPU there is none of. Called from the test, the group's
+// DEINIT still runs; called from its INIT, as when INIT fails a check, it doesn't.
+RC_NORETURN void rc_test_skip(rc_str reason);
 
 // ---- running ----
 

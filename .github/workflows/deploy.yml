@@ -26,12 +26,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # clang and wasm-ld from apt.llvm.org; the runner's own clang is older
-      - name: Install LLVM, lld, Ninja and the X11 and EGL headers
+      # clang and wasm-ld from apt.llvm.org; the runner's own clang is older. Mesa's EGL and its
+      # software renderer (llvmpipe) let the gfx tests draw with no GPU and no window; without
+      # them they skip.
+      - name: Install LLVM, lld, Ninja, the X11 and EGL headers, and Mesa
         run: |
           wget -qO llvm.sh https://apt.llvm.org/llvm.sh
           sudo bash llvm.sh "$LLVM_VERSION"
-          sudo apt-get install -y "lld-$LLVM_VERSION" ninja-build libx11-dev libegl-dev
+          sudo apt-get install -y "lld-$LLVM_VERSION" ninja-build libx11-dev libxext-dev libegl-dev \
+            libegl-mesa0 libgl1-mesa-dri
           echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> "$GITHUB_PATH"
 
       # The tests run as part of the native build, so a failure stops the deploy
@@ -39,6 +42,13 @@ jobs:
         run: |
           cmake -S . -B build-native -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Debug
           cmake --build build-native
+
+      # The gfx tests skip where there is no GL, so check they drew: natively on Mesa's llvmpipe
+      - name: Check the gfx tests drew (native)
+        run: |
+          set -o pipefail
+          build-native/src/richc/app/test/richc_app_test gfx | tee gfx.log
+          ! grep -q SKIP gfx.log
 
       # The wasm32 tests run under node, which must be new enough to load richc's page scripts,
       # plain .js files written as ES modules
@@ -59,13 +69,17 @@ jobs:
           cmake --build build-wasm-threads
 
       # Both builds' tests again in the runner's Chrome, where a page's main thread may not block
-      # and some APIs refuse shared memory, as node's do not
+      # and some APIs refuse shared memory, as node's do not. There the gfx tests draw on
+      # SwiftShader, so check they did.
       - name: Test in Chrome (wasm32, with and without threads)
         run: |
+          set -o pipefail
           for build in build-wasm build-wasm-threads; do
             for test in core/test/richc_core_test shader/test/richc_shader_test app/test/richc_app_test; do
               node tools/run_wasm_tests_chrome.mjs "$build/src/richc/$test.wasm"
             done
+            node tools/run_wasm_tests_chrome.mjs "$build/src/richc/app/test/richc_app_test.wasm" gfx | tee gfx.log
+            ! grep -q SKIP gfx.log
           done
 
       # The site has both builds, and the page picks lowpoly-threads.wasm only when it is

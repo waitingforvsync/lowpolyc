@@ -30,6 +30,11 @@ typedef struct rc_gl_window {
 // be made.
 rc_gl_context rc_gl_context_make(void);
 
+// A context with no window at all, current, for tests: natively on EGL's surfaceless platform
+// (Mesa's, which other vendors' EGL may also have), and on wasm the page's WebGL2 context. None,
+// quietly, if there is none to be had, as there isn't under node or without EGL.
+rc_gl_context rc_gl_context_make_headless(void);
+
 // Destroy the context and zero it. Any window made from it must already be released.
 void rc_gl_context_release(rc_gl_context *context);
 

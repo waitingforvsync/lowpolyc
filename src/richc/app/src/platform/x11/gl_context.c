@@ -234,6 +234,68 @@ rc_gl_context rc_gl_context_make(void)
 }
 
 
+// Whether display has every one of the EGL extensions a context with no window needs: one with no
+// config, current with no surface.
+static bool rc_egl_can_be_headless(EGLDisplay display)
+{
+    rc_str extensions = rc_str_from_cstr(eglQueryString(display, EGL_EXTENSIONS));
+
+    return rc_str_contains(extensions, RC_STR("EGL_KHR_no_config_context")) &&
+           rc_str_contains(extensions, RC_STR("EGL_KHR_surfaceless_context"));
+}
+
+
+// The display of EGL's surfaceless platform, initialised for OpenGL ES, or EGL_NO_DISPLAY if EGL
+// hasn't the platform, or what a context on it with no window needs.
+static EGLDisplay rc_egl_headless_display(void)
+{
+    const char *client = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
+
+    if (!client || !rc_str_contains(rc_str_from_cstr(client), RC_STR("EGL_MESA_platform_surfaceless"))) {
+        return EGL_NO_DISPLAY;
+    }
+
+    EGLDisplay display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+
+    if (display == EGL_NO_DISPLAY || !eglInitialize(display, NULL, NULL)) {
+        return EGL_NO_DISPLAY;
+    }
+
+    if (!rc_egl_can_be_headless(display) || !eglBindAPI(EGL_OPENGL_ES_API)) {
+        eglTerminate(display);
+        return EGL_NO_DISPLAY;
+    }
+
+    return display;
+}
+
+
+rc_gl_context rc_gl_context_make_headless(void)
+{
+    EGLDisplay display = rc_egl_headless_display();
+
+    if (display == EGL_NO_DISPLAY) {
+        return (rc_gl_context) {0};
+    }
+
+    // No config: it never draws to an EGL surface (EGL_KHR_no_config_context)
+    EGLContext context = rc_egl_create_context(display, EGL_NO_CONFIG_KHR);
+
+    if (context == EGL_NO_CONTEXT) {
+        eglTerminate(display);
+        return (rc_gl_context) {0};
+    }
+
+    if (!eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context)) {
+        eglDestroyContext(display, context);
+        eglTerminate(display);
+        return (rc_gl_context) {0};
+    }
+
+    return (rc_gl_context) {.display_ = display, .context_ = context};
+}
+
+
 void rc_gl_context_release(rc_gl_context *context)
 {
     if (context->context_) {

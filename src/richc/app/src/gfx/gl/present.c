@@ -207,7 +207,7 @@ static bool rc_gl_needs_drawing(rc_gl_conversion c, uint8_t format)
 static void rc_gl_blit_to_window(GLuint source, rc_vec2i size)
 {
     rc_glBindFramebuffer(GL_READ_FRAMEBUFFER, rc_gl_framebuffer_for(source, 0));
-    rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_the_backend.window_framebuffer);
     rc_glDisable(GL_SCISSOR_TEST);
     rc_glBlitFramebuffer(0, 0, size.x, size.y, 0, size.y, size.x, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 }
@@ -225,13 +225,16 @@ static void rc_gl_make_window_opaque(void)
 }
 
 
-// Let GL drop the contents of the GL texture source, which the next frame does not see.
+// Let GL drop the contents of the GL texture source, which the next frame does not see. It is
+// bound for drawing to do it, in place of the window: NVIDIA's driver, invalidating a framebuffer
+// bound for reading, drops work still to be done in the one bound for drawing (measured: the clear
+// that makes the window opaque, and the conversion draw that showed the surface).
 static void rc_gl_discard(GLuint source)
 {
     GLenum attachment = GL_COLOR_ATTACHMENT0;
 
-    rc_glBindFramebuffer(GL_READ_FRAMEBUFFER, rc_gl_framebuffer_for(source, 0));
-    rc_glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 1, &attachment);
+    rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_framebuffer_for(source, 0));
+    rc_glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &attachment);
 }
 
 
@@ -243,7 +246,7 @@ static void rc_gl_show_in_window(const rc_gl_surface *s, const rc_gl_texture *t)
     rc_gl_conversion conversion = rc_gl_window_conversion(s, t);
 
     if (rc_gl_needs_drawing(conversion, t->format)) {
-        rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_the_backend.window_framebuffer);
         rc_gl_convert(source, t->size, conversion);
     }
     else {
@@ -274,11 +277,14 @@ bool rc_gfx_present(void)
         rc_gl_show_in_window(s, &t);
     }
     else {
-        rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_the_backend.window_framebuffer);
         rc_gl_clear_color((rc_gfx_color) {.a = s->alpha_mode == RC_GFX_ALPHA_MODE_OPAQUE ? 1.0f : 0.0f});
     }
 
-    rc_gl_window_present(b->window, &b->context);
+    // What stands in for a window (gfx/headless.h) is only read back
+    if (!b->stand_in) {
+        rc_gl_window_present(b->window, &b->context);
+    }
 
     // The surface keeps the GL textures, its twin's too if the frame made it. The next frame's
     // texture is new, with a new handle, so views of this one are caught.

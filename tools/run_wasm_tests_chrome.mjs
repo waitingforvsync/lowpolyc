@@ -11,6 +11,10 @@
 // back what the tests printed, and whether they passed. Set CHROME to the browser to use; by
 // default it is the first of google-chrome, google-chrome-stable, chromium and chromium-browser
 // found. Under CI, Chrome runs without its sandbox, which the runners cannot give it.
+//
+// The page has a canvas with richc_app's WebGL2 context (gl.js), drawn on in software
+// (SwiftShader), so the gfx tests run here. The app's other imports, for the page it would show,
+// throw if called, naming themselves, as does any import nothing here supplies.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
@@ -21,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 
 const TIMEOUT_MS = 300000;
 const scriptsDir = resolve(dirname(fileURLToPath(import.meta.url)), '../src/richc/core/src/platform/wasm');
+const appScriptsDir = resolve(dirname(fileURLToPath(import.meta.url)), '../src/richc/app/src/platform/wasm');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json' };
 
 // The page: it loads the fixtures, runs the module as run_wasm_tests.mjs does, and posts back
@@ -33,6 +38,7 @@ import { createPrint } from './richc/print.js';
 import { createTest } from './richc/test.js';
 import { createMemory, startThreads } from './richc/threads.js';
 import { createTime } from './richc/time.js';
+import { createGl } from './richc_app/gl.js';
 
 const lines = [];
 
@@ -57,6 +63,7 @@ try {
     const print = createPrint();
     const test = createTest(filter);
     const time = createTime();
+    const gl = createGl(document.createElement('canvas'));
 
     for (const name of await (await fetch('data.json')).json()) {
         fs.files.set(name, new Uint8Array(await (await fetch(name)).arrayBuffer()));
@@ -65,7 +72,15 @@ try {
     const bytes = await (await fetch('module.wasm')).arrayBuffer();
     const module = await WebAssembly.compile(bytes);
     const memory = createMemory(bytes);
-    const imports = { richc: { ...fs.imports, ...print.imports, ...test.imports, ...time.imports } };
+    const imports = { richc: { ...fs.imports, ...print.imports, ...test.imports, ...time.imports, ...gl.imports } };
+
+    for (const { module: from, name, kind } of WebAssembly.Module.imports(module)) {
+        if (from === 'richc' && kind === 'function' && !(name in imports.richc)) {
+            imports.richc[name] = () => {
+                throw new Error(\`run_wasm_tests_chrome: the module calls \${name}, which the page can't supply\`);
+            };
+        }
+    }
 
     if (memory) {
         imports.env = { memory };
@@ -77,6 +92,7 @@ try {
     print.bind(instance);
     test.bind(instance);
     time.bind(instance);
+    gl.bind(instance);
 
     const threads = await startThreads(instance, module, memory);
     const failed = instance.exports.test_main();
@@ -167,6 +183,8 @@ const server = createServer((request, response) => {
         file = resolve(modulePath);
     } else if (path.startsWith('richc/') && !path.includes('..')) {
         file = join(scriptsDir, path.slice('richc/'.length));
+    } else if (path.startsWith('richc_app/') && !path.includes('..')) {
+        file = join(appScriptsDir, path.slice('richc_app/'.length));
     } else if (dataNames.includes(path)) {
         file = join(moduleDir, path);
     }
@@ -197,7 +215,7 @@ await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen
 const profile = mkdtempSync(join(tmpdir(), 'richc-chrome-'));
 const url = `http://127.0.0.1:${server.address().port}/?filter=${encodeURIComponent(filter)}`;
 const flags = ['--headless=new', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
-    '--disable-extensions', '--disable-gpu'];
+    '--disable-extensions', '--disable-gpu', '--enable-unsafe-swiftshader'];
 
 if (process.env.CI) {
     flags.push('--no-sandbox');

@@ -39,6 +39,9 @@ static const double rc_test_epsilon = 0.0001;
 // True while an rc_test_try is running.
 static bool rc_test_trying;
 
+// True once the running test has called rc_test_skip.
+static bool rc_test_skipping;
+
 // The tests a filter matches: how many, and the widest of their names.
 typedef struct rc_test_census {
     uint32_t total;
@@ -52,9 +55,10 @@ static bool rc_test_op_is(const char *op, const char *name)
 }
 
 
-// Abandon the running test.
+// Abandon the running test, which has failed, even if it was skipping (its DEINIT failing).
 RC_NORETURN static void rc_test_fail(void)
 {
+    rc_test_skipping = false;
     rc_test_guard_leave(RC_TEST_LEVEL_TEST);
 }
 
@@ -565,6 +569,16 @@ void rc_test_bail(void)
 }
 
 
+void rc_test_skip(rc_str reason)
+{
+    rc_print(RC_STR("[SKIP] "));
+    rc_print(reason);
+    rc_print(RC_STR("\n"));
+    rc_test_skipping = true;
+    rc_test_guard_leave(RC_TEST_LEVEL_TEST);
+}
+
+
 // ---- running ----
 
 // True if the test is in a group whose name starts with filter.
@@ -754,9 +768,13 @@ int rc_test_run(const char *filter)
             continue;
         }
 
+        rc_test_skipping = false;
         if (rc_test_run_one(t)) {
             rc_print(RC_STR("ok\n"));
             num_pass++;
+        }
+        else if (rc_test_skipping) {
+            num_skip++;
         }
         else {
             num_fail++;

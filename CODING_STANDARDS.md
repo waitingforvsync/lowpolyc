@@ -745,6 +745,11 @@ callback is handed the container.
   page's main thread may not block and some APIs refuse shared memory. A test that cannot run on wasm is
   skipped there, and one that compares against libc is built natively only.
   lowpoly's tests are native only.
+- richc_app's gfx tests draw on a device with no window (`src/gfx/headless.h`):
+  natively on EGL's surfaceless platform, and in Chrome on WebGL2 in software
+  (SwiftShader). Where there is no GL, under node or with no EGL, they skip at
+  run time with `rc_test_skip`. CI installs Mesa (`libegl-mesa0`,
+  `libgl1-mesa-dri`), so natively they run on llvmpipe there.
 - The test framework is libc-free, and reports through `rc_print`. It leaves a
   failing test (and still deinits its fixture) by `longjmp` natively and a
   JavaScript throw on wasm, so tests never use `setjmp` themselves: code that
