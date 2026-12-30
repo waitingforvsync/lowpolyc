@@ -60,11 +60,11 @@ typedef struct rc_scheduler_desc {
 } rc_scheduler_desc;
 
 // Set the scheduler up and start its workers, which count against RC_THREAD_MAX and, on wasm, the
-// pool of 16 that every thread shares. arena holds the table, and is the scheduler's alone until
-// rc_scheduler_deinit. The table starts with slots rounded up to a power of two, and at least 16,
+// pool of 16 that every thread shares. The table lives in an arena of the scheduler's own, which
+// rc_scheduler_deinit releases. It starts with slots rounded up to a power of two, and at least 16,
 // and grows to RC_SCHEDULER_MAX_SLOTS, past which starting a task panics. Returns false if not
 // every worker would start, and runs with those that did.
-bool rc_scheduler_init(const rc_scheduler_desc *desc, rc_arena *arena);
+bool rc_scheduler_init(const rc_scheduler_desc *desc);
 
 // Run every task started, on this thread and the workers, then stop the workers. No thread but the
 // workers may be using the scheduler meanwhile, and it is not for calling from a task.

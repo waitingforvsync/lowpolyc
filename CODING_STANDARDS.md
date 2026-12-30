@@ -97,9 +97,10 @@ Minimum compilers: clang 21, gcc 15, MSVC 19.40 (Visual Studio 17.10).
 
 - Variable-length arrays (MSVC lacks them, and the wasm stack is small).
 - `long` and `unsigned long` (32-bit on Windows and wasm32, 64-bit on Linux and
-  macOS). Use fixed-width types.
+  macOS), except where an OS call or compiler intrinsic takes one. Use
+  fixed-width types.
 - `long double` (80-bit on x86 Linux, 64-bit on MSVC, 128-bit soft-float on
-  wasm32).
+  wasm32), except as the reference in the accuracy tests.
 - Plain `char` for anything but text: its signedness varies by target.
 - K&R declarations, implicit `int`, empty parameter lists in declarations
   (write `(void)`: in C17, `()` means "unspecified", not "none").
@@ -114,7 +115,7 @@ libc at all, so a libc include in library code fails the wasm build.
 
 Library code may include only the compiler's own headers: `<float.h>`,
 `<limits.h>`, `<stdalign.h>`, `<stdarg.h>`, `<stdbool.h>`, `<stddef.h>`,
-`<stdint.h>`.
+`<stdint.h>`, and on MSVC `<intrin.h>`.
 
 ### Scalar math
 
@@ -253,7 +254,10 @@ core. Nothing outside the platform backends knows which target it is running on.
   backend links libX11, and libXext for its sync extension (on Ubuntu, the
   headers are in `libx11-dev` and `libxext-dev`).
 - Target `#if`s appear only in the platform backends, `richc/macros.h`, the
-  compiler's atomics in `richc/thread/` and the test framework.
+  test framework, `RC_MAIN` in `app.h`, and `gl.h`, whose functions are imports
+  on wasm and pointers elsewhere. Those that tell MSVC from the other compilers,
+  or pick a processor's instruction, may also appear where an intrinsic needs
+  them: `richc/math/math.h`, `richc/mem.h`, `richc/thread/` and `arena.c`.
 - The native backends call the OS API (Win32, or POSIX on Linux and macOS). No
   OS header ever appears in a public richc header.
 - The wasm backend declares host functions as imports and implements them in a
@@ -414,8 +418,44 @@ core. Nothing outside the platform backends knows which target it is running on.
   as their last parameter. A scratch arena passed by value comes after it, as
   the very last parameter.
 - **Never pass the same arena as both `arena` and by-value `scratch`** to one
-  call: the two cursors overwrite each other. A function taking both asserts
-  `!rc_arena_is_same(arena, &scratch)`. In tests, make a second arena.
+  call: the two cursors overwrite each other. A function in a header that takes
+  both asserts `!rc_arena_is_same(arena, &scratch)`; the static helpers it calls
+  needn't. In tests, make a second arena.
+- **No struct points to an arena.** Whatever grows is passed its arena each
+  time, so the lifetimes in play show at the call. The exception is the context
+  a callback reaches through a `void *`, which stands in for arguments and
+  lives no longer than the call it is for.
+- **An arena passed in is used only during the call.** Allocate from the
+  caller's arena what the caller gets back, as an array, a string or a font
+  does. richc never keeps the arena to allocate from later.
+- **What must allocate later owns its arena.** A subsystem, or an object behind
+  a handle, that allocates at times its user can't see, or whose memory only it
+  can say is finished with, holds an `rc_arena` by value, and releases it once
+  that memory is finished with:
+  - the scheduler, from init to deinit, as a task started on any thread may
+    grow its table, and an arena of the user's would be off limits to them
+    throughout;
+  - the GL backend, from init to deinit, for its pools and recorded commands;
+  - a mapped GL buffer, until it is unmapped, as its memory stands in for the
+    driver's, which a user's arena could never hold.
+
+  Only the owner releases it, never a copy. This is for the few things with a
+  lifetime of their own: an arena takes at least a 64 KiB page, so never give
+  one to each of many small objects. A container never owns one: its user holds
+  it, and passes the arena.
+- **Every pointer handed out borrows from one thing, until one event**, and the
+  header says which: an array's memory from the arena passed, until that is
+  reset or released; `rc_gfx_buffer_mapped_range` from the buffer, until it is
+  unmapped; `rc_task_scratch` from the running task, until it returns.
+  Likewise where richc keeps a pointer to the user's memory after a call, as a
+  pending task does to its context and links: the header says how long that
+  memory must last.
+- **An array or string may start in a fixed buffer**, usually on the stack, and
+  move to the arena if it outgrows it: `{.data = buffer, .cap = RC_COUNT(buffer)}`.
+  So growing into an arena the memory did not come from is allowed, and nothing
+  asserts against it. Until it moves, it must not outlive the buffer. The buffer
+  must not be a field of something allocated in that same arena, as growing in
+  place could write over the fields after it, unchecked.
 - **Scratch is always passed by value, and only scratch is called
   `scratch`.** A function's scratch is its own: what it allocates there goes
   when it returns. A helper whose allocations must outlive it, in its caller's
@@ -441,7 +481,9 @@ core. Nothing outside the platform backends knows which target it is running on.
 - **Element access always goes through the typed accessors**
   (`rc_{view,span,array}_<name>_{get,set,at}`), never `.data[i]` or `RC_AT`.
   They bounds-check in debug builds. `RC_AT` is not type-checked and exists only
-  as a convenience for code outside richc and lowpoly.
+  as a convenience for code outside richc and lowpoly. Strings have no such
+  accessors, so their characters are read as `s.data[i]`, with `i` checked
+  against `s.len` first.
 - **Always prefer indices to pointers**, in return values, parameters and
   struct members alike. A lookup returns a `uint32_t` index, or `RC_INDEX_NONE`
   for "not found", never a pointer or `NULL`, and the caller reads the element
@@ -475,9 +517,11 @@ the data, but the space it leaves stays allocated until the arena is reset.
   order they were made.** The long-lived sit low and stay put; the short-lived
   come and go at the top, where their pages go straight back to the heap and
   the chunk below can grow in place again.
-- **Reserve sizes you know**, exactly or as an upper bound: `_make(n, arena)`
-  for an array, `minimum_capacity` for inflate. That is the only way a buffer
-  never grows at all.
+- **Always reserve a sensible size up front**: `_make(n, arena)` for an array,
+  `minimum_capacity` for inflate. If the size is known, exactly or as a close
+  upper bound, reserve that, and it never grows at all. If not, reserve enough
+  that normal use never outgrows it, without being extravagant: growing is for
+  the unusual case, as it may copy everything and strand the space it leaves.
 - **Nothing else goes in an arena while an array in it grows.** Temporaries go
   in a by-value scratch arena; build the array first, then allocate what comes
   after it.
@@ -661,7 +705,7 @@ the data, but the space it leaves stays allocated until the arena is reset.
 - Every file starts with a short comment saying what it is for. It does not
   repeat the API.
 - Every function declaration in a header has a short (one or two line) comment
-  saying what it does.
+  saying what it does. A run of them that differ only in type shares one.
 - A comment is always preceded by a blank line (except at the start of a
   block). Short trailing comments on struct members are allowed if the member
   meaning/purpose is not obvious, but avoid them.

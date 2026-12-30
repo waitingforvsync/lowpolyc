@@ -707,7 +707,7 @@ as ready for good once its task has finished.
 
 | Old | New | Notes |
 |---|---|---|
-| `rc_scheduler_create(config, arena)`, returning `rc_scheduler *` | `rc_scheduler_init(&desc, arena)`, returning `bool` | false if not every worker started |
+| `rc_scheduler_create(config, arena)`, returning `rc_scheduler *` | `rc_scheduler_init(&desc)`, returning `bool` | false if not every worker started; the scheduler has an arena of its own, which deinit releases |
 | `rc_scheduler_config` with `num_threads`, `max_tasks`, `scratch_reserve`, passed by value | `rc_scheduler_desc` with `threads`, `slots`, passed by pointer | `slots` is only the table's starting size, as it grows; scratch arenas have no reserve to set; `RC_SCHEDULER_NO_THREADS` for no workers |
 | `rc_scheduler_deinit(s)` | `rc_scheduler_deinit()` | runs every task started first |
 | `rc_task` | `rc_future` | |

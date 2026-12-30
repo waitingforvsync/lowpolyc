@@ -1074,6 +1074,59 @@ RC_TEST_STEP(arena, realloc_shrink_not_last, fix)
 }
 
 
+// Memory that is not from an arena, with bytes after it that nothing may write.
+typedef struct elsewhere {
+    uint8_t bytes[RC_MAX_ALIGN];
+    uint8_t guard[RC_MAX_ALIGN];
+} elsewhere;
+
+
+// Whether growing the first size bytes of memory from elsewhere copies them into a.
+static bool moves_from_elsewhere(uint32_t size, uint32_t new_size, rc_arena *a)
+{
+    elsewhere memory = {0};
+
+    rc_memset(memory.bytes, 0xA5, size);
+
+    uint8_t *p = rc_arena_realloc(a, memory.bytes, size, new_size);
+
+    if (p == memory.bytes) {
+        return false;
+    }
+
+    for (uint32_t i = 0; i < size; i++) {
+        if (p[i] != 0xA5) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+
+RC_TEST_STEP(arena, realloc_moves_memory_from_elsewhere, fix)
+{
+    // Every size here rounds up to the same 16 bytes, which only an arena's memory would have spare
+    for (uint32_t size = 1; size < RC_MAX_ALIGN; size++) {
+        for (uint32_t new_size = size + 1; new_size <= RC_MAX_ALIGN; new_size++) {
+            RC_CHECK_TRUE(moves_from_elsewhere(size, new_size, &fix->a));
+        }
+    }
+
+    RC_CHECK_TRUE(moves_from_elsewhere(RC_MAX_ALIGN, 1000, &fix->a));
+}
+
+
+RC_TEST_STEP(arena, free_leaves_memory_from_elsewhere, fix)
+{
+    elsewhere memory = {0};
+    uint32_t top = fix->a.top;
+
+    RC_CHECK_FALSE(rc_arena_free(&fix->a, memory.bytes, sizeof(memory.bytes)));
+    RC_CHECK(fix->a.top, ==, top);
+}
+
+
 RC_TEST_STEP(arena, realloc_zero_grows, fix)
 {
     uint8_t *p = alloc_filled(&fix->a, 16, 0xF0);

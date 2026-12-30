@@ -27,6 +27,9 @@
 //   #include "richc/array.template.h"
 //
 // Everything that may reallocate takes the arena last. It may be NULL when no growth is needed.
+// An array can start in a fixed buffer, {.data = buffer, .cap = RC_COUNT(buffer)}, and moves to
+// the arena if it outgrows it. Until then it must not outlive the buffer, which must not be part of
+// a larger allocation in the same arena.
 // reserve, make, make_copy, from_view and resize allocate exactly what they are asked for; the
 // incremental operations (push, append, insert) grow to the larger of double the capacity, the
 // need, or 8, so they stay amortised O(1).

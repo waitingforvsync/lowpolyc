@@ -924,7 +924,8 @@ static void *rc_arena_move(rc_arena *a, const void *ptr, uint32_t old_size, uint
 
 
 // Resize ptr, both sizes within the limit: in place when it is the last allocation or shrinking,
-// else by moving it.
+// else by moving it. ptr may be memory from elsewhere, with nothing of ours after its old_size
+// bytes, so only the last allocation may grow into what rounding its size up left spare.
 static void *rc_arena_resize(rc_arena *a, void *ptr, uint32_t old_size, uint32_t new_size)
 {
     uint32_t old_need = rc_align_up(old_size, RC_MAX_ALIGN);
@@ -936,7 +937,7 @@ static void *rc_arena_resize(rc_arena *a, void *ptr, uint32_t old_size, uint32_t
             return ptr;
         }
     }
-    else if (new_need <= old_need) {
+    else if (new_size <= old_size) {
         return ptr;
     }
 

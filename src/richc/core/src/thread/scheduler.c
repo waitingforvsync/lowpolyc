@@ -90,7 +90,7 @@ typedef bool rc_scheduler_test(const void *ctx);
 typedef uint32_t rc_scheduler_pick(const void *ctx);
 
 typedef struct rc_scheduler {
-    rc_arena *arena;
+    rc_arena arena;             // its own, for the workers, the table and the scratch arenas' list
     rc_span_thread workers;
     uint32_t started_workers;   // those of them that would start
     uint32_t chunk_shift;       // the first chunk holds 2^chunk_shift slots
@@ -188,7 +188,7 @@ static rc_span_task_slot rc_scheduler_locked_make_slots(uint32_t start, uint32_t
 {
     RC_PANIC(start + count <= RC_SCHEDULER_MAX_SLOTS);
 
-    return rc_span_task_slot_make(count, rc_sched.arena);
+    return rc_span_task_slot_make(count, &rc_sched.arena);
 }
 
 
@@ -404,7 +404,7 @@ static bool rc_scheduler_has_queued(void)
 
 static rc_task_scratch_arena *rc_scheduler_locked_new_scratch(void)
 {
-    rc_task_scratch_arena *scratch = rc_arena_alloc(rc_sched.arena, sizeof(*scratch));
+    rc_task_scratch_arena *scratch = rc_arena_alloc(&rc_sched.arena, sizeof(*scratch));
 
     *scratch = (rc_task_scratch_arena) {.arena = rc_arena_make_default()};
     return scratch;
@@ -765,13 +765,14 @@ static uint32_t rc_scheduler_chunk_shift_for(uint32_t slots)
 }
 
 
-static void rc_scheduler_set_up(const rc_scheduler_desc *desc, rc_arena *arena)
+static void rc_scheduler_set_up(const rc_scheduler_desc *desc)
 {
-    uint32_t threads = rc_scheduler_threads_for(desc->threads);
+    rc_arena arena = rc_arena_make_default();
+    rc_span_thread workers = rc_span_thread_make_zero(rc_scheduler_threads_for(desc->threads), &arena);
 
     rc_sched = (rc_scheduler) {
         .arena = arena,
-        .workers = rc_span_thread_make_zero(threads, arena),
+        .workers = workers,
         .chunk_shift = rc_scheduler_chunk_shift_for(desc->slots),
         .gen_base = rc_scheduler_next_gen,
         .is_running = true,
@@ -785,13 +786,12 @@ static void rc_scheduler_set_up(const rc_scheduler_desc *desc, rc_arena *arena)
 }
 
 
-bool rc_scheduler_init(const rc_scheduler_desc *desc, rc_arena *arena)
+bool rc_scheduler_init(const rc_scheduler_desc *desc)
 {
     RC_ASSERT(desc);
-    RC_ASSERT(arena);
     RC_ASSERT(!rc_sched.is_running);
 
-    rc_scheduler_set_up(desc, arena);
+    rc_scheduler_set_up(desc);
     return rc_scheduler_start_workers();
 }
 
@@ -848,6 +848,7 @@ void rc_scheduler_deinit(void)
     rc_scheduler_join_workers();
     rc_scheduler_release_scratch();
     rc_scheduler_next_gen = rc_scheduler_highest_gen() + 2;
+    rc_arena_release(&rc_sched.arena);
     rc_sched = (rc_scheduler) {0};
 }
 

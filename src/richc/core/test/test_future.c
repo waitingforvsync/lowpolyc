@@ -62,7 +62,6 @@ static const uint32_t not_ready = UINT32_MAX;
 static bool scheduler_running;
 
 RC_TEST_GROUP_DATA(future) {
-    rc_arena arena;   // the scheduler's
     rc_arena tasks;   // for the tasks the test starts, and their results
 };
 
@@ -70,7 +69,6 @@ RC_TEST_GROUP_DATA(future) {
 RC_TEST_GROUP_INIT(future, fix)
 {
     *fix = (RC_TEST_GROUP_DATA(future)) {
-        .arena = rc_arena_make_default(),
         .tasks = rc_arena_make_default()
     };
 }
@@ -84,15 +82,14 @@ RC_TEST_GROUP_DEINIT(future, fix)
     }
 
     rc_arena_release(&fix->tasks);
-    rc_arena_release(&fix->arena);
 }
 
 
-// Set the scheduler up in arena with threads workers, checking every worker started.
-static void start_scheduler(rc_arena *arena, uint32_t threads)
+// Set the scheduler up with threads workers, checking every worker started.
+static void start_scheduler(uint32_t threads)
 {
     rc_scheduler_desc desc = {.threads = threads};
-    bool started = rc_scheduler_init(&desc, arena);
+    bool started = rc_scheduler_init(&desc);
 
     scheduler_running = true;
     RC_CHECK_TRUE(started);
@@ -106,14 +103,13 @@ static void stop_scheduler(void)
 }
 
 
-// Run check once for each number of workers, each time with a scheduler and arenas of its own.
+// Run check once for each number of workers, each time with a scheduler and tasks of its own.
 static void for_each_thread_count(void (*check)(rc_arena *tasks), RC_TEST_GROUP_DATA(future) *fix)
 {
     for (uint32_t i = 0; i < RC_COUNT(thread_counts); i++) {
-        start_scheduler(&fix->arena, thread_counts[i]);
+        start_scheduler(thread_counts[i]);
         check(&fix->tasks);
         stop_scheduler();
-        rc_arena_reset(&fix->arena);
         rc_arena_reset(&fix->tasks);
     }
 }
@@ -279,7 +275,7 @@ static void check_ready_once_run(rc_arena *tasks)
 
 RC_TEST_STEP(future, a_typed_future_is_ready_once_its_task_has_run, fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS);
+    start_scheduler(RC_SCHEDULER_NO_THREADS);
     check_ready_once_run(&fix->tasks);
     stop_scheduler();
 }
@@ -296,7 +292,7 @@ static void check_an_untyped_future_has_no_result(rc_arena *tasks)
 
 RC_TEST_STEP(future, an_untyped_future_has_no_result, fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS);
+    start_scheduler(RC_SCHEDULER_NO_THREADS);
     check_an_untyped_future_has_no_result(&fix->tasks);
     stop_scheduler();
 }
@@ -313,7 +309,7 @@ static rc_future_u32 stop_passing_on(rc_future_u32 f)
 // A typed future whose task nothing has run when the scheduler stops, so deinit runs it.
 static rc_future_u32 start_then_stop(uint32_t input, RC_TEST_GROUP_DATA(future) *fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS);
+    start_scheduler(RC_SCHEDULER_NO_THREADS);
     return stop_passing_on(rc_task_u32_run(triple, keep_u32(input, &fix->tasks), &fix->tasks));
 }
 
@@ -321,7 +317,7 @@ static rc_future_u32 start_then_stop(uint32_t input, RC_TEST_GROUP_DATA(future) 
 // Set the scheduler up again and start a typed task, which takes the slot old's task had.
 static rc_future_u32 restart_with_a_task(rc_future_u32 old, RC_TEST_GROUP_DATA(future) *fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS);
+    start_scheduler(RC_SCHEDULER_NO_THREADS);
     return rc_task_u32_run(triple, keep_u32(old.any.index_ + 7, &fix->tasks), &fix->tasks);
 }
 

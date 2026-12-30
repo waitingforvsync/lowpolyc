@@ -45,7 +45,6 @@ static bool scheduler_running;
 static rc_atomic_bool gate_open;
 
 RC_TEST_GROUP_DATA(scheduler) {
-    rc_arena arena;   // the scheduler's
     rc_arena tasks;   // for the tasks the test starts
 };
 
@@ -53,7 +52,6 @@ RC_TEST_GROUP_DATA(scheduler) {
 RC_TEST_GROUP_INIT(scheduler, fix)
 {
     *fix = (RC_TEST_GROUP_DATA(scheduler)) {
-        .arena = rc_arena_make_default(),
         .tasks = rc_arena_make_default()
     };
 }
@@ -69,16 +67,15 @@ RC_TEST_GROUP_DEINIT(scheduler, fix)
     }
 
     rc_arena_release(&fix->tasks);
-    rc_arena_release(&fix->arena);
 }
 
 
-// Set the scheduler up in arena with threads workers and a table of slots, checking every worker
-// started, and shut the gate.
-static void start_scheduler(rc_arena *arena, uint32_t threads, uint32_t slots)
+// Set the scheduler up with threads workers and a table of slots, checking every worker started,
+// and shut the gate.
+static void start_scheduler(uint32_t threads, uint32_t slots)
 {
     rc_scheduler_desc desc = {.threads = threads, .slots = slots};
-    bool started = rc_scheduler_init(&desc, arena);
+    bool started = rc_scheduler_init(&desc);
 
     scheduler_running = true;
     rc_atomic_bool_store(&gate_open, false, RC_MEMORY_ORDER_RELAXED);
@@ -93,14 +90,13 @@ static void stop_scheduler(void)
 }
 
 
-// Run check once for each number of workers, each time with a scheduler and arenas of its own.
+// Run check once for each number of workers, each time with a scheduler and tasks of its own.
 static void for_each_thread_count(uint32_t slots, void (*check)(rc_arena *tasks), RC_TEST_GROUP_DATA(scheduler) *fix)
 {
     for (uint32_t i = 0; i < RC_COUNT(thread_counts); i++) {
-        start_scheduler(&fix->arena, thread_counts[i], slots);
+        start_scheduler(thread_counts[i], slots);
         check(&fix->tasks);
         stop_scheduler();
-        rc_arena_reset(&fix->arena);
         rc_arena_reset(&fix->tasks);
     }
 }
@@ -207,11 +203,11 @@ static rc_span_future start_logging(rc_span_u32 log, uint32_t *logged, log_entry
 
 RC_TEST_STEP(scheduler, init_and_deinit_again_and_again, fix)
 {
+    (void)fix;
     for (uint32_t round = 0; round < 3; round++) {
         for (uint32_t i = 0; i < RC_COUNT(thread_counts); i++) {
-            start_scheduler(&fix->arena, thread_counts[i], 0);
+            start_scheduler(thread_counts[i], 0);
             stop_scheduler();
-            rc_arena_reset(&fix->arena);
         }
     }
 }
@@ -230,7 +226,7 @@ static void check_a_worker_runs_it(rc_arena *tasks)
 
 RC_TEST_STEP(scheduler, the_default_threads_start_and_run_tasks, fix)
 {
-    start_scheduler(&fix->arena, 0, 0);
+    start_scheduler(0, 0);
     if (rc_thread_hardware_concurrency() > 1) {
         check_a_worker_runs_it(&fix->tasks);
     }
@@ -242,7 +238,7 @@ RC_TEST_STEP(scheduler, the_default_threads_start_and_run_tasks, fix)
 RC_TEST_STEP(scheduler, threads_that_cannot_start_say_so, fix)
 {
     rc_scheduler_desc desc = {.threads = RC_THREAD_MAX + 1};
-    bool started = rc_scheduler_init(&desc, &fix->arena);
+    bool started = rc_scheduler_init(&desc);
     rc_atomic_u32 count = {0};
 
     // It runs with whatever it has, even no workers at all
@@ -284,9 +280,10 @@ RC_TEST(scheduler, the_zero_future_is_ready_without_a_scheduler)
 
 RC_TEST_STEP(scheduler, the_zero_future_is_ready_with_one, fix)
 {
+    (void)fix;
     rc_future none = {0};
 
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     RC_CHECK_TRUE(rc_future_is_ready(none));
     rc_future_wait(none);
     RC_CHECK_FALSE(rc_scheduler_help());
@@ -309,7 +306,7 @@ static void check_help_runs_the_task(rc_arena *tasks)
 
 RC_TEST_STEP(scheduler, without_threads_a_task_waits_for_help, fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     check_help_runs_the_task(&fix->tasks);
     stop_scheduler();
 }
@@ -331,7 +328,7 @@ static void check_a_worker_runs_it_once_open(rc_arena *tasks)
 
 RC_TEST_THREADS(scheduler, a_worker_runs_a_task_nobody_waits_for, fix)
 {
-    start_scheduler(&fix->arena, 1, 0);
+    start_scheduler(1, 0);
 
     // Give the worker time to find nothing to run and fall asleep, so the task has to wake it. If
     // it is slow to, the test still passes, but without trying the wake
@@ -365,7 +362,7 @@ static void check_reuse_leaves_it_ready(rc_arena *tasks)
 
 RC_TEST_STEP(scheduler, a_future_stays_ready_once_its_slot_is_reused, fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     check_reuse_leaves_it_ready(&fix->tasks);
     stop_scheduler();
 }
@@ -374,7 +371,7 @@ RC_TEST_STEP(scheduler, a_future_stays_ready_once_its_slot_is_reused, fix)
 // Start a scheduler with no workers and a table of slots, and a counting task nothing has run yet.
 static rc_future start_with_a_task(rc_atomic_u32 *count, uint32_t slots, RC_TEST_GROUP_DATA(scheduler) *fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, slots);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, slots);
     return rc_task_run(count_one, count, &fix->tasks);
 }
 
@@ -396,7 +393,7 @@ static rc_span_future run_many_then_stop(rc_atomic_u32 *count, RC_TEST_GROUP_DAT
 {
     rc_span_future futures = rc_span_future_make(MANY_TASKS, &fix->tasks);
 
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, MANY_TASKS);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, MANY_TASKS);
     for (uint32_t i = 0; i < futures.num; i++) {
         rc_span_future_set(futures, i, rc_task_run(count_one, count, &fix->tasks));
     }
@@ -441,7 +438,7 @@ RC_TEST_STEP(scheduler, help_runs_the_oldest_first, fix)
     rc_span_u32 log = rc_span_u32_make_zero(RC_COUNT(entries), &fix->tasks);
     uint32_t logged = 0;
 
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     (void)start_logging(log, &logged, entries, RC_COUNT(entries), &fix->tasks);
     while (rc_scheduler_help()) {
     }
@@ -479,7 +476,7 @@ static void check_wait_takes_its_own(rc_arena *tasks)
 
 RC_TEST_STEP(scheduler, wait_runs_its_own_task_and_stops_there, fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     check_wait_takes_its_own(&fix->tasks);
     stop_scheduler();
 }
@@ -515,13 +512,12 @@ RC_TEST_STEP(scheduler, deinit_finishes_every_task, fix)
     for (uint32_t i = 0; i < RC_COUNT(thread_counts); i++) {
         rc_atomic_u32 count = {0};
 
-        start_scheduler(&fix->arena, thread_counts[i], 1);
+        start_scheduler(thread_counts[i], 1);
         for (uint32_t j = 0; j < MANY_TASKS; j++) {
             (void)rc_task_run(count_one, &count, &fix->tasks);
         }
 
         stop_scheduler();
-        rc_arena_reset(&fix->arena);
         RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, (uint32_t)MANY_TASKS);
     }
 }
@@ -532,7 +528,7 @@ RC_TEST_STEP(scheduler, starting_a_task_runs_nothing_even_under_a_lock_it_takes,
     rc_mutex lock = {0};
     rc_atomic_u32 count = {0};
 
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     rc_mutex_lock(&lock);
     (void)rc_task_run(count_one, &count, &fix->tasks);
     RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, 0u);
@@ -705,14 +701,13 @@ static void check_deinit_finishes_their_children(RC_TEST_GROUP_DATA(scheduler) *
     rc_atomic_u32 deepest = {0};
     parent_task parent = {.shared = &shared, .count = &count, .deepest = &deepest, .children = CHILDREN};
 
-    start_scheduler(&fix->arena, threads, 0);
+    start_scheduler(threads, 0);
     for (uint32_t i = 0; i < PARENTS; i++) {
         (void)rc_task_run(start_children_and_go, &parent, &fix->tasks);
     }
 
     stop_scheduler();
     rc_arena_ts_release(&shared);
-    rc_arena_reset(&fix->arena);
     RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, (uint32_t)(PARENTS * CHILDREN));
 }
 
@@ -746,7 +741,7 @@ RC_TEST_STEP(scheduler, a_task_can_help, fix)
     helping_task helping = {0};
     rc_atomic_u32 count = {0};
 
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     (void)rc_task_run(count_one, &count, &fix->tasks);
     rc_future_wait(rc_task_run(help_twice, &helping, &fix->tasks));
     stop_scheduler();
@@ -771,7 +766,7 @@ static void check_nothing_to_help_with(rc_arena *tasks)
 
 RC_TEST_THREADS(scheduler, help_finds_nothing_while_the_only_task_runs_elsewhere, fix)
 {
-    start_scheduler(&fix->arena, 1, 0);
+    start_scheduler(1, 0);
     check_nothing_to_help_with(&fix->tasks);
     stop_scheduler();
 }
@@ -846,7 +841,7 @@ static void check_every_waiter_wakes(rc_arena *tasks)
 
 RC_TEST_THREADS(scheduler, every_thread_waiting_for_a_task_wakes, fix)
 {
-    start_scheduler(&fix->arena, 1, 0);
+    start_scheduler(1, 0);
     check_every_waiter_wakes(&fix->tasks);
     stop_scheduler();
 }
@@ -904,14 +899,14 @@ static uint32_t stop_then_release(submitting_thread submitters[SUBMITTERS], uint
 }
 
 
-// Set the scheduler up in arena with threads workers, have SUBMITTERS threads run submit at once
-// while this one helps, then join them and stop it, returning how many threads started.
-static uint32_t run_submitters(rc_arena *arena, uint32_t threads, void (*submit)(void *ctx), rc_atomic_u32 *count)
+// Set the scheduler up with threads workers, have SUBMITTERS threads run submit at once while this
+// one helps, then join them and stop it, returning how many threads started.
+static uint32_t run_submitters(uint32_t threads, void (*submit)(void *ctx), rc_atomic_u32 *count)
 {
     submitting_thread submitters[SUBMITTERS] = {0};
     rc_thread submitting[SUBMITTERS] = {0};
 
-    start_scheduler(arena, threads, 1);
+    start_scheduler(threads, 1);
     for (uint32_t i = 0; i < SUBMITTERS; i++) {
         submitters[i] = (submitting_thread) {.arena = rc_arena_make_default(), .count = count};
         submitting[i] = rc_thread_make(submit, &submitters[i]);
@@ -923,11 +918,11 @@ static uint32_t run_submitters(rc_arena *arena, uint32_t threads, void (*submit)
 
 RC_TEST_THREADS(scheduler, threads_can_start_tasks_at_once, fix)
 {
+    (void)fix;
     for (uint32_t i = 0; i < RC_COUNT(thread_counts); i++) {
         rc_atomic_u32 count = {0};
-        uint32_t started = run_submitters(&fix->arena, thread_counts[i], submit_many, &count);
+        uint32_t started = run_submitters(thread_counts[i], submit_many, &count);
 
-        rc_arena_reset(&fix->arena);
         RC_CHECK(started, ==, (uint32_t)SUBMITTERS);
         RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, (uint32_t)(SUBMITTERS * MANY_TASKS));
     }
@@ -950,7 +945,7 @@ RC_TEST_STEP(scheduler, scratch_goes_back_after_each_task, fix)
     uint8_t *first = NULL;
     uint8_t *second = NULL;
 
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     rc_future_wait(rc_task_run(record_scratch, &first, &fix->tasks));
     rc_future_wait(rc_task_run(record_scratch, &second, &fix->tasks));
     stop_scheduler();
@@ -971,7 +966,7 @@ RC_TEST_THREADS(scheduler, a_workers_scratch_goes_back_after_each_task, fix)
     uint8_t *first = NULL;
     uint8_t *second = NULL;
 
-    start_scheduler(&fix->arena, 1, 0);
+    start_scheduler(1, 0);
     RC_CHECK_TRUE(worker_records_scratch(&first, &fix->tasks));
     RC_CHECK_TRUE(worker_records_scratch(&second, &fix->tasks));
     stop_scheduler();
@@ -1025,7 +1020,7 @@ RC_TEST_STEP(scheduler, scratch_nests_when_a_task_runs_inside_another, fix)
     scratch_nest nest = {.arena = rc_arena_make_default()};
     uint8_t *after = NULL;
 
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     rc_future_wait(rc_task_run(fill_scratch_and_wait, &nest, &fix->tasks));
     rc_future_wait(rc_task_run(record_scratch, &after, &fix->tasks));
     stop_scheduler();
@@ -1088,7 +1083,8 @@ static void check_helpers_have_scratch_of_their_own(void)
 
 RC_TEST_THREADS(scheduler, threads_that_help_have_scratch_of_their_own, fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    (void)fix;
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     check_helpers_have_scratch_of_their_own();
     stop_scheduler();
 }
@@ -1328,7 +1324,7 @@ static void check_b_waits_for_a(rc_arena *tasks)
 
 RC_TEST_STEP(scheduler, a_task_waits_to_run_until_what_it_came_after_has, fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     check_b_waits_for_a(&fix->tasks);
     stop_scheduler();
 }
@@ -1370,7 +1366,7 @@ static void check_a_mixed_list(rc_arena *tasks)
 
 RC_TEST_STEP(scheduler, a_task_waits_for_exactly_the_pending_ones_in_its_list, fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     check_a_mixed_list(&fix->tasks);
     stop_scheduler();
 }
@@ -1401,7 +1397,7 @@ static void check_finished_futures_hold_nothing_back(rc_arena *tasks)
 
 RC_TEST_STEP(scheduler, finished_and_zero_futures_hold_nothing_back, fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     check_finished_futures_hold_nothing_back(&fix->tasks);
     stop_scheduler();
 }
@@ -1412,7 +1408,7 @@ RC_TEST_STEP(scheduler, futures_from_before_deinit_hold_nothing_back, fix)
     rc_atomic_u32 count = {0};
     rc_span_future before = run_many_then_stop(&count, fix);
 
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 1);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 1);
     RC_CHECK_TRUE(ready_to_run_at_once_after(before.view, &fix->tasks));
     stop_scheduler();
 }
@@ -1439,7 +1435,7 @@ static void check_a_gated_task_holds_back_what_comes_after(rc_arena *tasks)
 
 RC_TEST_THREADS(scheduler, a_running_task_holds_back_what_comes_after, fix)
 {
-    start_scheduler(&fix->arena, 3, 0);
+    start_scheduler(3, 0);
     check_a_gated_task_holds_back_what_comes_after(&fix->tasks);
     stop_scheduler();
 }
@@ -1511,7 +1507,7 @@ static void check_many_copies(rc_arena *tasks)
 
 RC_TEST_STEP(scheduler, a_task_can_come_after_many_copies_of_one, fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 1);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 1);
     check_many_copies(&fix->tasks);
     stop_scheduler();
 }
@@ -1523,13 +1519,12 @@ static void check_deinit_finishes_a_chain(RC_TEST_GROUP_DATA(scheduler) *fix, ui
     rc_atomic_u32 count = {0};
     rc_future last = {0};
 
-    start_scheduler(&fix->arena, threads, 0);
+    start_scheduler(threads, 0);
     for (uint32_t i = 0; i < CHAIN; i++) {
         last = rc_task_run_after(count_one, &count, last, &fix->tasks);
     }
 
     stop_scheduler();
-    rc_arena_reset(&fix->arena);
     RC_CHECK_TRUE(rc_future_is_ready(last));
     RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, (uint32_t)CHAIN);
 }
@@ -1604,7 +1599,7 @@ static void check_dependencies_finishing_on_different_threads(rc_arena *tasks)
 
 RC_TEST_THREADS(scheduler, a_task_can_come_after_tasks_on_different_threads, fix)
 {
-    start_scheduler(&fix->arena, 3, 0);
+    start_scheduler(3, 0);
     check_dependencies_finishing_on_different_threads(&fix->tasks);
     stop_scheduler();
 }
@@ -1652,7 +1647,7 @@ static void check_a_waiter_sleeps_until_it_can_go_on(rc_arena *tasks)
 
 RC_TEST_THREADS(scheduler, a_waiter_sleeps_until_what_it_waits_for_can_run, fix)
 {
-    start_scheduler(&fix->arena, 1, 0);
+    start_scheduler(1, 0);
     check_a_waiter_sleeps_until_it_can_go_on(&fix->tasks);
     stop_scheduler();
 }
@@ -1672,23 +1667,23 @@ static void follow_first(void *ctx)
 }
 
 
-// Set the scheduler up in arena with threads workers, and start a gated counting task.
-static rc_future start_with_a_gated_task(rc_arena *arena, uint32_t threads, rc_atomic_u32 *count, rc_arena *tasks)
+// Set the scheduler up with threads workers, and start a gated counting task.
+static rc_future start_with_a_gated_task(uint32_t threads, rc_atomic_u32 *count, rc_arena *tasks)
 {
-    start_scheduler(arena, threads, 0);
+    start_scheduler(threads, 0);
     return rc_task_run(count_one_once_open, count, tasks);
 }
 
 
-// Set the scheduler up in arena with threads workers, have SUBMITTERS threads start tasks after a
-// gated one, and open the gate once each has started a few, so some come before it finishes, some
-// as it does and some after. Then join them and stop, returning how many threads started.
-static uint32_t race_to_follow(rc_arena *arena, uint32_t threads, rc_atomic_u32 *count, rc_arena *tasks)
+// Set the scheduler up with threads workers, have SUBMITTERS threads start tasks after a gated one,
+// and open the gate once each has started a few, so some come before it finishes, some as it does
+// and some after. Then join them and stop, returning how many threads started.
+static uint32_t race_to_follow(uint32_t threads, rc_atomic_u32 *count, rc_arena *tasks)
 {
     rc_atomic_u32 head_started = {0};
     submitting_thread followers[SUBMITTERS] = {0};
     rc_thread following[SUBMITTERS] = {0};
-    rc_future first = start_with_a_gated_task(arena, threads, count, tasks);
+    rc_future first = start_with_a_gated_task(threads, count, tasks);
 
     for (uint32_t i = 0; i < SUBMITTERS; i++) {
         followers[i] = (submitting_thread) {
@@ -1711,9 +1706,8 @@ RC_TEST_THREADS(scheduler, tasks_can_follow_one_just_as_it_finishes, fix)
     for (uint32_t round = 0; round < RACE_ROUNDS; round++) {
         for (uint32_t i = 0; i < RC_COUNT(thread_counts); i++) {
             rc_atomic_u32 count = {0};
-            uint32_t started = race_to_follow(&fix->arena, thread_counts[i], &count, &fix->tasks);
+            uint32_t started = race_to_follow(thread_counts[i], &count, &fix->tasks);
 
-            rc_arena_reset(&fix->arena);
             rc_arena_reset(&fix->tasks);
             RC_CHECK(started, ==, (uint32_t)SUBMITTERS);
             RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, (uint32_t)(SUBMITTERS * RACE_TASKS + 1));
@@ -1754,12 +1748,12 @@ static void submit_pairs(void *ctx)
 
 RC_TEST_THREADS(scheduler, tasks_can_follow_ones_that_finish_while_they_start, fix)
 {
+    (void)fix;
     for (uint32_t round = 0; round < PAIR_ROUNDS; round++) {
         for (uint32_t i = 0; i < RC_COUNT(thread_counts); i++) {
             rc_atomic_u32 count = {0};
-            uint32_t started = run_submitters(&fix->arena, thread_counts[i], submit_pairs, &count);
+            uint32_t started = run_submitters(thread_counts[i], submit_pairs, &count);
 
-            rc_arena_reset(&fix->arena);
             RC_CHECK(started, ==, (uint32_t)SUBMITTERS);
             RC_CHECK(rc_atomic_u32_load(&count, RC_MEMORY_ORDER_RELAXED), ==, (uint32_t)(2 * SUBMITTERS * MANY_TASKS));
         }
@@ -1971,7 +1965,7 @@ static void check_a_parallel_for_of_nothing(rc_arena *tasks)
 
 RC_TEST_STEP(scheduler, a_parallel_for_of_nothing_is_ready_at_once, fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     check_a_parallel_for_of_nothing(&fix->tasks);
     stop_scheduler();
 }
@@ -2001,7 +1995,7 @@ static void check_a_parallel_for_after_a_mixed_list(rc_arena *tasks)
 
 RC_TEST_STEP(scheduler, a_parallel_for_waits_for_everything_it_comes_after, fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     check_a_parallel_for_after_a_mixed_list(&fix->tasks);
     stop_scheduler();
 }
@@ -2029,7 +2023,7 @@ static void check_a_parallel_for_waits_for_a_running_task(rc_arena *tasks)
 
 RC_TEST_THREADS(scheduler, a_parallel_for_waits_for_a_task_still_running, fix)
 {
-    start_scheduler(&fix->arena, 3, 0);
+    start_scheduler(3, 0);
     check_a_parallel_for_waits_for_a_running_task(&fix->tasks);
     stop_scheduler();
 }
@@ -2055,7 +2049,7 @@ static void check_an_empty_parallel_for_still_waits(rc_arena *tasks)
 
 RC_TEST_STEP(scheduler, an_empty_parallel_for_still_waits_for_what_it_comes_after, fix)
 {
-    start_scheduler(&fix->arena, RC_SCHEDULER_NO_THREADS, 0);
+    start_scheduler(RC_SCHEDULER_NO_THREADS, 0);
     check_an_empty_parallel_for_still_waits(&fix->tasks);
     stop_scheduler();
 }
@@ -2201,7 +2195,7 @@ static void check_pieces_run_at_once(rc_arena *tasks)
 
 RC_TEST_THREADS(scheduler, a_parallel_for_runs_pieces_on_several_threads_at_once, fix)
 {
-    start_scheduler(&fix->arena, 3, 0);
+    start_scheduler(3, 0);
     check_pieces_run_at_once(&fix->tasks);
     stop_scheduler();
 }
@@ -2268,7 +2262,7 @@ RC_TEST_THREADS(scheduler, a_burst_reaches_every_worker, fix)
 {
     uint32_t whole_bursts = 0;
 
-    start_scheduler(&fix->arena, BURST_TASKS, 0);
+    start_scheduler(BURST_TASKS, 0);
     for (uint32_t round = 0; round < BURST_ROUNDS; round++) {
         whole_bursts += run_a_burst(&fix->tasks);
     }
