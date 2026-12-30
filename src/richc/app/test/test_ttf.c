@@ -1257,8 +1257,8 @@ RC_TEST_STEP(ttf, a_simple_glyph_can_fill_its_bytes_exactly, fix)
 }
 
 
-// The lone points glyph's two contours end at points 0 and 2. Ends that stay put or fall are an
-// error.
+// The lone points glyph's two contours end at points 0 and 2.
+// Ends that stay put or fall are an error.
 RC_TEST_STEP(ttf, contour_ends_must_rise, fix)
 {
     RC_CHECK(outline_error_with(LONE_POINTS, 12, 0, &fix->arena, fix->scratch), ==, (uint8_t)RC_TTF_ERROR_BAD_GLYPH);

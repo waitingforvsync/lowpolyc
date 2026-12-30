@@ -337,14 +337,13 @@ static void dump(dumper *d, uint32_t node)
 static rc_str parsed(rc_str source, rc_arena *arena)
 {
     rc_wgsl_lex_result lexed = rc_wgsl_lex(source, arena);
-    rc_wgsl_parse_result result;
     dumper d = {.arena = arena};
 
     if (rc_wgsl_error_is_set(lexed.error)) {
         return lexed.error.message;
     }
 
-    result = rc_wgsl_parse(source, lexed.tokens, arena);
+    rc_wgsl_parse_result result = rc_wgsl_parse(source, lexed.tokens, arena);
     if (rc_wgsl_error_is_set(result.error)) {
         return result.error.message;
     }
@@ -360,11 +359,10 @@ static rc_str parsed(rc_str source, rc_arena *arena)
 static rc_str statements(const char *statements, rc_arena *arena)
 {
     rc_mstr source = rc_mstr_from_str(RC_STR("fn f() {"), 256, arena);
-    rc_str tree;
 
     rc_mstr_append(&source, rc_str_from_cstr(statements), arena);
     rc_mstr_append(&source, RC_STR("}"), arena);
-    tree = parsed(source.view, arena);
+    rc_str tree = parsed(source.view, arena);
 
     // Strip "(fn f () {" and "})" when it parsed
     if (rc_str_starts_with(tree, RC_STR("(fn f () {"))) {
@@ -379,11 +377,10 @@ static rc_str statements(const char *statements, rc_arena *arena)
 static rc_str expression(const char *expression, rc_arena *arena)
 {
     rc_mstr source = rc_mstr_from_str(RC_STR("let x = "), 256, arena);
-    rc_str tree;
 
     rc_mstr_append(&source, rc_str_from_cstr(expression), arena);
     rc_mstr_append(&source, RC_STR(";"), arena);
-    tree = statements(source.data, arena);
+    rc_str tree = statements(source.data, arena);
 
     // Strip "(let x _ " and ")" when it parsed
     if (rc_str_starts_with(tree, RC_STR("(let x _ "))) {

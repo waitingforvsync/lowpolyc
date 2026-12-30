@@ -232,8 +232,8 @@ endif()
 # off. Leaving a test part-way through is setjmp natively, and a JavaScript throw on wasm.
 add_library(richc_test STATIC
     src/test.c
-    src/test_guard.h
     include/richc/test.h
+    src/test_guard.h
 )
 
 target_link_libraries(richc_test PUBLIC richc)

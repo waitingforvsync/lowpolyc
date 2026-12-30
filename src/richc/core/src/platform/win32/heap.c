@@ -47,8 +47,8 @@ void rc_heap_decommit(uintptr_t base, uint32_t page, uint32_t count)
 {
     void *first = (void *)(base + (uintptr_t)page * RC_HEAP_PAGE_SIZE);
 
-    // A size of 0 would decommit the whole reservation. If the call fails, the pages just stay
-    // committed.
+    // A size of 0 would decommit the whole reservation.
+    // If the call fails, the pages just stay committed.
     RC_ASSERT(count != 0);
     VirtualFree(first, (SIZE_T)count * RC_HEAP_PAGE_SIZE, MEM_DECOMMIT);
 }

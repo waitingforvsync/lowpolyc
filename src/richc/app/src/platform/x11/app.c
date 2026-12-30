@@ -579,6 +579,7 @@ static void rc_x11_create_window(rc_x11_window *w, const rc_app_desc *desc)
 {
     int screen = DefaultScreen(w->display);
     rc_vec2i size = rc_x11_initial_size(desc);
+
     // With no background, the server doesn't fill the window with one whenever it is resized or
     // uncovered, which would show between then and our next frame; and what it holds stays where
     // it was on a resize, rather than being thrown away
@@ -889,8 +890,8 @@ static void rc_x11_configured(rc_x11_window *w, rc_vec2i size, rc_app_loop *loop
 
 // Handle a message from the window manager: the close button, or a request to sync, which comes
 // before the ConfigureNotify of a resize it is making. It freezes the window's updates until the
-// counter reaches the value the message gives, which we set once a frame follows that
-// ConfigureNotify.
+// counter reaches the value the message gives,
+// which we set once a frame follows that ConfigureNotify.
 static void rc_x11_handle_message(rc_x11_window *w, const XClientMessageEvent *message)
 {
     Atom protocol = (Atom)message->data.l[0];

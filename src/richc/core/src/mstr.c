@@ -148,6 +148,7 @@ static bool rc_mstr_is_scalar(uint32_t codepoint)
     if (codepoint > 0x10FFFF) {
         return false;
     }
+
     return codepoint < 0xD800 || codepoint > 0xDFFF;
 }
 
@@ -162,6 +163,7 @@ static uint32_t rc_mstr_utf8_len(uint32_t c)
     if (c < 0x800) {
         return 2;
     }
+
     return c < 0x10000 ? 3 : 4;
 }
 

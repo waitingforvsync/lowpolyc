@@ -182,6 +182,7 @@ static rc_parse_rounded rc_parse_round(rc_parse_head value, rc_parse_format form
     if (top > format.max_exponent) {
         return (rc_parse_rounded) {.overflow = true};
     }
+
     return rc_parse_round_finite(value, top, format);
 }
 
@@ -194,6 +195,7 @@ static rc_parse_bits rc_parse_finish(rc_parse_head value, bool negative, rc_str 
     if (rounded.overflow) {
         return (rc_parse_bits) {.rest = rest, .error = RC_PARSE_ERROR_RANGE};
     }
+
     return (rc_parse_bits) {.bits = rounded.bits | (negative ? format.sign : 0), .rest = rest};
 }
 
@@ -212,6 +214,7 @@ static uint32_t rc_parse_big_bits(const rc_float_big *big)
     if (big->num == 0) {
         return 0;
     }
+
     return big->num * 32 - rc_clz_u32(big->words[big->num - 1]);
 }
 
@@ -457,6 +460,7 @@ static rc_float_big rc_parse_big_digits(rc_parse_decimal decimal)
     if (decimal.num > RC_PARSE_MAX_DIGITS) {
         rc_float_big_multiply_add(&big, 10, 1);
     }
+
     return big;
 }
 
@@ -467,6 +471,7 @@ static int64_t rc_parse_big_e(rc_parse_decimal decimal)
     if (decimal.num > RC_PARSE_MAX_DIGITS) {
         return decimal.e + (int64_t)decimal.num - (RC_PARSE_MAX_DIGITS + 1);
     }
+
     return decimal.e;
 }
 
@@ -523,6 +528,7 @@ static rc_parse_head rc_parse_scale_down(rc_float_big digits, int64_t e)
             .sticky = numerator.num != 0 || (quotient & 1) != 0
         };
     }
+
     return (rc_parse_head) {.head = quotient, .exponent = -shift, .sticky = numerator.num != 0};
 }
 
@@ -536,6 +542,7 @@ static uint64_t rc_parse_fast_f64(uint64_t digits, int64_t e)
     if (e < 0) {
         return rc_bitcast_f64(value / rc_parse_f64_powers[-e]);
     }
+
     return rc_bitcast_f64(value * rc_parse_f64_powers[e]);
 }
 
@@ -548,6 +555,7 @@ static uint64_t rc_parse_fast_f32(uint64_t digits, int64_t e)
     if (e < 0) {
         return rc_bitcast_f32(value / rc_parse_f32_powers[-e]);
     }
+
     return rc_bitcast_f32(value * rc_parse_f32_powers[e]);
 }
 
@@ -558,6 +566,7 @@ static bool rc_parse_is_fast(rc_parse_decimal decimal, rc_parse_format format)
     if (decimal.num > format.fast_digits) {
         return false;
     }
+
     return decimal.e >= -format.fast_exponent && decimal.e <= format.fast_exponent;
 }
 
@@ -586,6 +595,7 @@ static rc_parse_bits rc_parse_decimal_in_range(rc_parse_decimal decimal, bool ne
     if (format.single) {
         return (rc_parse_bits) {.bits = rc_parse_fast_f32(small, decimal.e) | sign, .rest = decimal.text.rest};
     }
+
     return (rc_parse_bits) {.bits = rc_parse_fast_f64(small, decimal.e) | sign, .rest = decimal.text.rest};
 }
 
@@ -606,6 +616,7 @@ static rc_parse_bits rc_parse_decimal_value(rc_parse_decimal decimal, bool negat
     if (magnitude > format.overflow_digits) {
         return (rc_parse_bits) {.rest = decimal.text.rest, .error = RC_PARSE_ERROR_RANGE};
     }
+
     return rc_parse_decimal_in_range(decimal, negative, format);
 }
 
@@ -663,6 +674,7 @@ static rc_parse_bits rc_parse_hex_value(rc_parse_text text, bool negative, rc_pa
     if (digits.value == 0) {
         return rc_parse_zero(negative, text.rest, format);
     }
+
     return rc_parse_finish(rc_parse_hex_head(digits, text), negative, text.rest, format);
 }
 
@@ -691,6 +703,7 @@ static rc_parse_bits rc_parse_special(rc_str s, bool negative, rc_parse_format f
     if (rc_parse_starts_with_word(s, RC_STR("nan"))) {
         return (rc_parse_bits) {.bits = format.quiet_nan | sign, .rest = rc_str_drop_first(s, 3)};
     }
+
     return (rc_parse_bits) {.error = RC_PARSE_ERROR_SYNTAX};
 }
 
@@ -706,6 +719,7 @@ static bool rc_parse_has_hex_point_prefix(rc_str s)
     if ((s.data[1] | 0x20) != 'x' || s.data[2] != '.') {
         return false;
     }
+
     return rc_parse_digit_value(s.data[3]) < 16;
 }
 
@@ -716,6 +730,7 @@ static bool rc_parse_is_hex(rc_str s, uint32_t base)
     if (base != 0) {
         return base == 16;
     }
+
     return rc_parse_has_prefix(s, 'x', 16) || rc_parse_has_hex_point_prefix(s);
 }
 
@@ -742,6 +757,7 @@ static rc_parse_bits rc_parse_float(rc_str s, uint32_t base, rc_parse_format for
     if (special.error == RC_PARSE_ERROR_NONE) {
         return special;
     }
+
     return (rc_parse_bits) {.rest = s, .error = RC_PARSE_ERROR_SYNTAX};
 }
 

@@ -3,10 +3,10 @@
 // Windows. A console takes UTF-16 through WriteConsoleW, so text bound for one is widened a piece
 // at a time. Redirected to a file or a pipe, the stream gets the UTF-8 bytes as they are.
 
+#include "richc/print.h"
+
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-
-#include "richc/print.h"
 
 // The most UTF-16 we widen at once. A piece never splits a character, so it holds at most this
 // many UTF-8 bytes.

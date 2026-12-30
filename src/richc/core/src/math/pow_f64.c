@@ -128,8 +128,8 @@ static double rc_pow_f64_positive(rc_pow_f64_base base, double y, uint64_t sign)
 
 
 // The sign bit if y is an odd integer, else 0, for a finite y. y less twice the integer part of
-// y / 2 is exact, and 1 in size just when y is odd: every double of 2^53 or more is even, as is its
-// half.
+// y / 2 is exact, and 1 in size just when y is odd:
+// every double of 2^53 or more is even, as is its half.
 static uint64_t rc_pow_f64_odd_sign(double y)
 {
     double rest = y - 2.0 * rc_trunc_f64(y * 0.5);
@@ -183,8 +183,8 @@ static bool rc_pow_f64_is_negative_finite(uint64_t bits)
 
 // The bits of a positive finite x, scaled into the normals if it is subnormal, and the k_bias
 // that finds its k from them. A subnormal's bits, as an integer, are x 2^1074, and converting them
-// makes a normal double with no arithmetic on a subnormal, which some processors take a slow path
-// for.
+// makes a normal double with no arithmetic on a subnormal,
+// which some processors take a slow path for.
 static rc_pow_f64_base rc_pow_f64_base_of(uint64_t bits)
 {
     if (bits < RC_EXP_LOG_F64_MIN_NORMAL) {

@@ -110,7 +110,8 @@ void rc_semaphore_post(rc_semaphore *semaphore, uint32_t count)
 
     if (count == 1) {
         (void)rc_futex_wake_one(&semaphore->count_);
-    } else {
+    }
+    else {
         rc_futex_wake_all(&semaphore->count_);
     }
 }

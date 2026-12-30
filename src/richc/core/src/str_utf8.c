@@ -163,6 +163,7 @@ uint32_t rc_str_utf8_ceil(rc_str s, uint32_t index)
     if (start == index || start == s.len) {
         return start;
     }
+
     return rc_str_utf8_next(s, start).cursor;
 }
 
@@ -172,6 +173,7 @@ bool rc_str_utf8_is_boundary(rc_str s, uint32_t index)
     if (index > s.len) {
         return false;
     }
+
     return rc_str_utf8_floor(s, index) == index;
 }
 

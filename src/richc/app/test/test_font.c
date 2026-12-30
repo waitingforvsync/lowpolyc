@@ -918,8 +918,8 @@ RC_TEST_STEP(font, fonts_can_share_an_arena, fix)
 
 // ---- errors ----
 
-// Glyphs too big for the atlas asked for, or any atlas, are an error that leaves the arena as it
-// was.
+// Glyphs too big for the atlas asked for, or any atlas,
+// are an error that leaves the arena as it was.
 RC_TEST_STEP(font, glyphs_too_big_are_an_error, fix)
 {
     rc_view_bytes bytes = load_roboto(&fix->data);

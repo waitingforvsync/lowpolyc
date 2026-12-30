@@ -51,8 +51,8 @@ typedef struct rc_x11_window {
     uint64_t next_frame_at;
 
     // Whether the window has the keyboard, and the mouse is over it, as the app was last told: X
-    // reports some changes twice over (as a grab begins and as it ends), and the app hears each
-    // once
+    // reports some changes twice over (as a grab begins and as it ends),
+    // and the app hears each once
     bool focused;
     bool pointer_inside;
 

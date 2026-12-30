@@ -19,8 +19,8 @@
 #include "richc/algorithm/lower_bound.template.h"
 
 // Rows of the table, one macro for each sort of row. A type's element is an rc_wgsl_type_id
-// without its prefix. A depth texture's sampled type is f32 by its very nature, so its class says
-// it.
+// without its prefix. A depth texture's sampled type is f32 by its very nature, so
+// its class says it.
 #define RC_WGSL_FN_(text, id) { \
     .name = RC_STR_INIT(text), \
     .type = RC_WGSL_PREDECLARED_TYPE_FUNCTION, \

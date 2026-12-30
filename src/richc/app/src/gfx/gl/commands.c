@@ -84,7 +84,11 @@ static bool rc_gl_attachment_view_is_valid(rc_gfx_texture_view view, bool depth)
 {
     rc_genpool_gl_texture *textures = &rc_gl_the_backend.textures;
 
-    if (!rc_genpool_gl_texture_is_valid(textures, view.texture) || view.mip_level_count != 1 || view.base_mip_level != 0) {
+    if (!rc_genpool_gl_texture_is_valid(textures, view.texture)) {
+        return false;
+    }
+
+    if (view.mip_level_count != 1 || view.base_mip_level != 0) {
         return false;
     }
 
@@ -520,8 +524,8 @@ static void rc_gl_replay_draw(rc_gl_replay *r, rc_gl_draw draw)
 }
 
 
-// End a render pass: let GL drop the attachments it need not keep, after which they read as zeros
-// again.
+// End a render pass: let GL drop the attachments it need not keep, after which they
+// read as zeros again.
 static void rc_gl_end_render_pass(const rc_gfx_render_pass_desc *desc)
 {
     rc_genpool_gl_texture *textures = &rc_gl_the_backend.textures;

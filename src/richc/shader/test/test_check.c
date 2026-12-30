@@ -49,16 +49,14 @@ static const char prelude[] = "struct S { a: f32, b: i32 }\n"
 static rc_wgsl_check_result check(const char *text, rc_arena *arena)
 {
     rc_mstr source = rc_mstr_from_str(rc_str_from_cstr(prelude), 1024, arena);
-    rc_wgsl_lex_result lexed;
-    rc_wgsl_parse_result parsed;
 
     rc_mstr_append(&source, rc_str_from_cstr(text), arena);
-    lexed = rc_wgsl_lex(source.view, arena);
+    rc_wgsl_lex_result lexed = rc_wgsl_lex(source.view, arena);
     if (rc_wgsl_error_is_set(lexed.error)) {
         return (rc_wgsl_check_result) {.error = lexed.error};
     }
 
-    parsed = rc_wgsl_parse(source.view, lexed.tokens, arena);
+    rc_wgsl_parse_result parsed = rc_wgsl_parse(source.view, lexed.tokens, arena);
     if (rc_wgsl_error_is_set(parsed.error)) {
         return (rc_wgsl_check_result) {.error = parsed.error};
     }
@@ -114,17 +112,15 @@ static rc_str type_name(rc_wgsl_check_result result, uint32_t decl, rc_arena *ar
 static rc_str let_type(const char *expression, rc_arena *arena)
 {
     rc_mstr text = rc_mstr_from_str(RC_STR("fn test_let() { let x = "), 256, arena);
-    rc_wgsl_check_result result;
-    uint32_t body;
 
     rc_mstr_append(&text, rc_str_from_cstr(expression), arena);
     rc_mstr_append(&text, RC_STR("; }\n"), arena);
-    result = check(text.data, arena);
+    rc_wgsl_check_result result = check(text.data, arena);
     if (rc_wgsl_error_is_set(result.error)) {
         return result.error.message;
     }
 
-    body = rc_wgsl_ast_fn_parts(result.module.ast, last_decl(result.module)).body;
+    uint32_t body = rc_wgsl_ast_fn_parts(result.module.ast, last_decl(result.module)).body;
     return type_name(result, rc_view_wgsl_index_get(rc_wgsl_ast_list(result.module.ast,
         rc_wgsl_ast_node(result.module.ast, body).lhs), 0), arena);
 }
@@ -134,11 +130,10 @@ static rc_str let_type(const char *expression, rc_arena *arena)
 static rc_str const_type(const char *expression, rc_arena *arena)
 {
     rc_mstr text = rc_mstr_from_str(RC_STR("const x = "), 256, arena);
-    rc_wgsl_check_result result;
 
     rc_mstr_append(&text, rc_str_from_cstr(expression), arena);
     rc_mstr_append(&text, RC_STR(";\n"), arena);
-    result = check(text.data, arena);
+    rc_wgsl_check_result result = check(text.data, arena);
     return type_name(result, rc_wgsl_error_is_set(result.error) ? 0 : last_decl(result.module), arena);
 }
 
@@ -147,17 +142,15 @@ static rc_str const_type(const char *expression, rc_arena *arena)
 static int64_t const_value(const char *expression, rc_arena *arena)
 {
     rc_mstr text = rc_mstr_from_str(RC_STR("const x = "), 256, arena);
-    rc_wgsl_check_result result;
-    rc_wgsl_sema sema;
 
     rc_mstr_append(&text, rc_str_from_cstr(expression), arena);
     rc_mstr_append(&text, RC_STR(";\n"), arena);
-    result = check(text.data, arena);
+    rc_wgsl_check_result result = check(text.data, arena);
     if (rc_wgsl_error_is_set(result.error)) {
         return -999;
     }
 
-    sema = rc_wgsl_module_sema(result.module, last_decl(result.module));
+    rc_wgsl_sema sema = rc_wgsl_module_sema(result.module, last_decl(result.module));
     return (sema.flags & RC_WGSL_SEMA_VALUE) ? sema.value : -999;
 }
 

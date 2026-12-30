@@ -37,6 +37,7 @@ uint32_t rc_parse_digit_value(char c)
     if (c >= 'A' && c <= 'Z') {
         return (uint32_t)(c - 'A') + 10u;
     }
+
     return 36u;
 }
 
@@ -56,6 +57,7 @@ bool rc_parse_has_prefix(rc_str s, char letter, uint32_t base)
     if ((s.data[1] | 0x20) != letter) {
         return false;
     }
+
     return rc_parse_digit_value(s.data[2]) < base;
 }
 
@@ -75,6 +77,7 @@ static rc_parse_digits_at rc_parse_find_digits(rc_str s, uint32_t base)
     if (rc_parse_has_prefix(s, 'b', 2)) {
         return (rc_parse_digits_at) {.digits = rc_str_drop_first(s, 2), .base = 2};
     }
+
     return (rc_parse_digits_at) {.digits = s, .base = 10};
 }
 
@@ -138,6 +141,7 @@ static uint8_t rc_parse_integer_error(rc_parse_integer integer, uint64_t max_pos
     if (integer.negative) {
         return integer.magnitude <= max_negative ? RC_PARSE_ERROR_NONE : RC_PARSE_ERROR_RANGE;
     }
+
     return integer.magnitude <= max_positive ? RC_PARSE_ERROR_NONE : RC_PARSE_ERROR_RANGE;
 }
 
@@ -152,6 +156,7 @@ static int64_t rc_parse_integer_signed(rc_parse_integer integer)
     if (integer.magnitude == 0) {
         return 0;
     }
+
     return -(int64_t)(integer.magnitude - 1) - 1;
 }
 

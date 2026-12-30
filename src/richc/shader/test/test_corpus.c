@@ -54,14 +54,15 @@ static uint32_t translate(const char *shader, rc_arena *arena, rc_arena scratch)
 {
     rc_str name = rc_str_from_cstr(shader);
     rc_mstr path = rc_mstr_from_str(RC_STR("data/corpus/"), 64, arena);
-    rc_file_load_text_result file;
-    rc_wgsl_translate_result result;
 
     rc_mstr_append(&path, name, arena);
     rc_mstr_append(&path, RC_STR(".wgsl"), arena);
-    file = rc_file_load_text(path.view, 0, arena);
+    rc_file_load_text_result file = rc_file_load_text(path.view, 0, arena);
     RC_CHECK(file.error, ==, RC_FILE_ERROR_NONE);
-    result = rc_wgsl_translate(file.text.view, RC_SHADER_TARGET_BIT(GLSL_ES300) | RC_SHADER_TARGET_BIT(GLSL_460), arena, scratch);
+
+    uint32_t targets = RC_SHADER_TARGET_BIT(GLSL_ES300) | RC_SHADER_TARGET_BIT(GLSL_460);
+    rc_wgsl_translate_result result = rc_wgsl_translate(file.text.view, targets, arena, scratch);
+
     if (rc_wgsl_error_is_set(result.error)) {
         rc_mstr message = rc_mstr_from_str(RC_STR("    "), 0, arena);
 

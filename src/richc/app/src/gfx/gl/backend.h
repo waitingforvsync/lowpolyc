@@ -94,8 +94,8 @@ typedef struct rc_gl_command {
 
 // ---- objects ----
 
-// Which of a texture's GL textures: the one of its own format's encoding, plain or sRGB, or its
-// twin's.
+// Which of a texture's GL textures:
+// the one of its own format's encoding, plain or sRGB, or its twin's.
 typedef enum rc_gl_encoding {
     RC_GL_ENCODING_PLAIN = 0,
     RC_GL_ENCODING_SRGB,
@@ -339,12 +339,12 @@ typedef struct rc_gl_backend {
 
     rc_gl_surface surface;
 
-    // The programs for conversion draws, by rc_gl_conversion_index, each made the first time it is
-    // needed
+    // The programs for conversion draws, by rc_gl_conversion_index,
+    // each made the first time it is needed
     GLuint conversion_programs[RC_GL_CONVERSIONS];
 
-    // Whether RGBA16_FLOAT can be drawn to: ES 3.0 and WebGL2 need EXT_color_buffer_float or
-    // EXT_color_buffer_half_float
+    // Whether RGBA16_FLOAT can be drawn to:
+    // ES 3.0 and WebGL2 need EXT_color_buffer_float or EXT_color_buffer_half_float
     bool float_attachments;
 } rc_gl_backend;
 
@@ -423,8 +423,8 @@ static inline bool rc_gl_is_view_format_of(uint8_t format, const rc_gl_texture *
 }
 
 // The GL texture of texture to draw to through a view of view_format (colour or depth), made if it
-// is new. If keep, it is given the contents first, from the GL texture that holds them, if it
-// doesn't.
+// is new. If keep, it is given the contents first, from the GL texture that holds them,
+// if it doesn't.
 GLuint rc_gl_texture_name_for(rc_gfx_texture texture, uint8_t view_format, bool keep);
 
 // Copy the GL texture source, of size pixels, to the framebuffer bound for drawing, as conversion

@@ -60,6 +60,7 @@ static void parse_report(const char *type, const char *text, double expected, do
     if (parse_reports < MAX_REPORTS) {
         printf("%s %.80s: expected %a, got %a, error %u\n", type, text, expected, got, error);
     }
+
     parse_reports++;
     pthread_mutex_unlock(&parse_report_lock);
 }
@@ -154,6 +155,7 @@ static void parse_random_digits(uint64_t *state, char *text, uint32_t digits, in
         if (i == point && i > 0) {
             text[len++] = '.';
         }
+
         text[len++] = (char)('0' + parse_random(state) % 10);
     }
     snprintf(text + len, MAX_TEXT - len, "e%d", exponent);
@@ -239,6 +241,7 @@ static void *parse_thread(void *context)
     else {
         parse_run_samples(job);
     }
+
     return NULL;
 }
 

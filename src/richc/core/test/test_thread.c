@@ -263,6 +263,7 @@ static void count_rounds(void *context)
             if (found == held) {
                 break;
             }
+
             held = found;
         }
 
@@ -375,7 +376,8 @@ static void produce_or_consume(void *context)
 
     if (*producer) {
         produce(context);
-    } else {
+    }
+    else {
         consume(context);
     }
 }
@@ -443,6 +445,7 @@ static void use_semaphores(void *context)
             if (found == most) {
                 break;
             }
+
             most = found;
         }
 

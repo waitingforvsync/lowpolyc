@@ -183,11 +183,11 @@ static bool rc_wgsl_is_private_var(const rc_wgsl_checker *c, uint32_t node)
 
 
 // True if the function fn uses the module-scope declaration decl, itself or through others.
-static bool rc_wgsl_reaches(rc_wgsl_checker *c, uint32_t fn, uint32_t decl, rc_arena arena)
+static bool rc_wgsl_reaches(rc_wgsl_checker *c, uint32_t fn, uint32_t decl, rc_arena scratch)
 {
-    rc_span_wgsl_state states = rc_span_wgsl_state_make_zero(c->ast.nodes.num, &arena);
+    rc_span_wgsl_state states = rc_span_wgsl_state_make_zero(c->ast.nodes.num, &scratch);
 
-    rc_wgsl_walk(c, fn, states, NULL, &arena);
+    rc_wgsl_walk(c, fn, states, NULL, &scratch);
     return rc_span_wgsl_state_get(states, decl) != RC_WGSL_WALK_STATE_NONE;
 }
 

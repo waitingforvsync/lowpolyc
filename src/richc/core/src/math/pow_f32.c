@@ -13,8 +13,8 @@
 
 #include "math/exp_log_f32.h"
 
-// 2^(n / 32) for an n beyond the kernel's range, with sign as its sign bit: +-inf above it and +-0
-// below.
+// 2^(n / 32) for an n beyond the kernel's range, with sign as its sign bit:
+// +-inf above it and +-0 below.
 static float rc_pow_f32_out_of_range(double n, uint64_t sign)
 {
     uint32_t magnitude = n > 0.0 ? 0x7f800000u : 0;

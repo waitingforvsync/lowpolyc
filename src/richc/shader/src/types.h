@@ -179,8 +179,8 @@ uint32_t rc_wgsl_type_array(rc_wgsl_types *types, uint32_t element, uint32_t cou
 // The pointer to store_type in space, with access.
 uint32_t rc_wgsl_type_pointer(rc_wgsl_types *types, uint32_t store_type, rc_wgsl_space space, rc_wgsl_access access, rc_arena *arena);
 
-// The type with the same shape as id (a scalar, vector, matrix, or array of them) but with scalar
-// elements.
+// The type with the same shape as id (a scalar, vector, matrix,
+// or array of them) but with scalar elements.
 uint32_t rc_wgsl_type_with_scalar(rc_wgsl_types *types, uint32_t id, uint32_t scalar, rc_arena *arena);
 
 // A matrix's column vector.

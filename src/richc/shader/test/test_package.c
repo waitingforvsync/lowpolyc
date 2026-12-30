@@ -252,11 +252,10 @@ RC_TEST_STEP(package, long_text_is_written_as_bytes, fix)
 {
     rc_mstr source = rc_mstr_from_str(RC_STR("// "), 70000, &fix->a);
     rc_mstr c = {0};
-    rc_wgsl_translate_result result;
 
     rc_mstr_append_n(&source, 'x', 66000, &fix->a);
     rc_mstr_append(&source, RC_STR("\nfn f() {}\n"), &fix->a);
-    result = translate(source.view, BOTH, fix);
+    rc_wgsl_translate_result result = translate(source.view, BOTH, fix);
     RC_CHECK_FALSE(rc_wgsl_error_is_set(result.error));
     rc_shader_package_append_c(&c, result.package, RC_STR("big"), &fix->a);
     RC_CHECK_TRUE(rc_str_contains(c.view, RC_STR("static const char big_wgsl[] = {\n    47, 47, 32")));

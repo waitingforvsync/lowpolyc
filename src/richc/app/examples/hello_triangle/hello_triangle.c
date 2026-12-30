@@ -1,8 +1,8 @@
 // hello_triangle.c
 //
 // WebGPU's helloTriangle sample (https://webgpu.github.io/webgpu-samples/?sample=helloTriangle)
-// in C: a red triangle on a cleared surface. It follows the sample's main.ts line for line; see
-// ../LICENSE.webgpu-samples.txt.
+// in C: a red triangle on a cleared surface.
+// It follows the sample's main.ts line for line; see ../LICENSE.webgpu-samples.txt.
 
 #include "richc/app/app.h"
 #include "richc/gfx/gfx.h"

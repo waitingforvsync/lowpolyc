@@ -84,8 +84,8 @@ static rc_gl_stage rc_gl_stage_of(rc_gfx_shader_module module, rc_str name, rc_s
 
 // ---- programs ----
 
-// Print what GL says went wrong in step (compiling or linking) for what, as log_length bytes from
-// get_log.
+// Print what GL says went wrong in step (compiling or linking) for what,
+// as log_length bytes from get_log.
 static void rc_gl_report_log(rc_str what, rc_str step, GLint log_length, void (*get_log)(GLuint, GLsizei, GLsizei *, GLchar *), GLuint name)
 {
     rc_arena scratch = rc_gl_the_backend.arena;
@@ -286,7 +286,7 @@ static void rc_gl_bind_blocks(GLuint program, rc_gl_stage stage, const rc_gl_lay
     for (uint32_t i = 0; i < stage.program.slots.num; i++) {
         rc_shader_slot slot = rc_view_shader_slot_get(stage.program.slots, i);
         rc_shader_binding binding = rc_view_shader_binding_get(stage.package->bindings, slot.binding);
-        char name[64];
+        char name[64] = {0};
 
         RC_ASSERT(slot.name.len < sizeof(name));
 
@@ -502,7 +502,7 @@ static GLuint rc_gl_make_vertex_array(const rc_gfx_vertex_buffer_layout *buffers
 // The vertex buffer layouts of desc.
 static rc_gl_vertex_layouts rc_gl_vertex_layouts_of(const rc_gfx_vertex_state *desc)
 {
-    rc_gl_vertex_layouts layouts;
+    rc_gl_vertex_layouts layouts = {0};
 
     rc_memcpy(layouts.buffers, desc->buffers, sizeof(layouts.buffers));
     return layouts;
@@ -613,29 +613,28 @@ rc_gfx_bind_group_layout rc_gfx_render_pipeline_bind_group_layout(rc_gfx_render_
 
 // ---- bind groups ----
 
-// The entry of desc that binds binding, which there must be one of. Its list ends at its first
-// entry with no buffer.
-static const rc_gfx_bind_group_entry *rc_gl_entry_for(const rc_gfx_bind_group_desc *desc, uint32_t binding)
+// The index in desc of the entry that binds binding, which there must be one of. Its list ends at
+// its first entry with no buffer.
+static uint32_t rc_gl_entry_for(const rc_gfx_bind_group_desc *desc, uint32_t binding)
 {
-    const rc_gfx_bind_group_entry *found = NULL;
+    uint32_t found = RC_INDEX_NONE;
 
     for (uint32_t i = 0; i < RC_GFX_MAX_BIND_GROUP_ENTRIES && !rc_gfx_buffer_is_none(desc->entries[i].resource.buffer); i++) {
         if (desc->entries[i].binding == binding) {
-            RC_ASSERT(!found);
-            found = &desc->entries[i];
+            RC_ASSERT(found == RC_INDEX_NONE);
+            found = i;
         }
     }
 
-    RC_ASSERT(found);
+    RC_ASSERT(found != RC_INDEX_NONE);
     return found;
 }
 
 
-// What a bind group binds for layout's entry, from entry: a range of a uniform buffer, at a
+// What a bind group binds for layout's entry, from r: a range of a uniform buffer, at a
 // multiple of 256, no smaller than the binding needs and no larger than GL ES allows.
-static rc_gl_binding rc_gl_binding_of(rc_gl_layout_entry layout, const rc_gfx_bind_group_entry *entry)
+static rc_gl_binding rc_gl_binding_of(rc_gl_layout_entry layout, rc_gfx_binding_resource r)
 {
-    rc_gfx_binding_resource r = entry->resource;
     rc_gl_buffer buffer = rc_genpool_gl_buffer_get(&rc_gl_the_backend.buffers, r.buffer);
 
     RC_ASSERT(buffer.usage & RC_GFX_BUFFER_USAGE_UNIFORM);
@@ -676,7 +675,9 @@ rc_gfx_bind_group rc_gfx_bind_group_make(const rc_gfx_bind_group_desc *desc)
     // An entry for each binding in the layout, and no more
     RC_ASSERT(rc_gl_bind_group_entry_count(desc) == count);
     for (uint32_t i = 0; i < count; i++) {
-        group.bindings[i] = rc_gl_binding_of(layout.entries[i], rc_gl_entry_for(desc, layout.entries[i].binding));
+        uint32_t entry = rc_gl_entry_for(desc, layout.entries[i].binding);
+
+        group.bindings[i] = rc_gl_binding_of(layout.entries[i], desc->entries[entry].resource);
     }
 
     return rc_genpool_gl_bind_group_add(&b->bind_groups, group, &b->arena);

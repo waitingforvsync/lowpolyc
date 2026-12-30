@@ -57,8 +57,8 @@ RC_STATIC_ASSERT(alignof(max_align_t) <= RC_MAX_ALIGN);
 // The global page heap. Pages from the first one up to used_pages each belong to a chunk in an
 // arena, or to a free run in the pool. Free pages, in the pool or above the top, stay committed for
 // the next chunk to take without a platform call, until there are more than RC_RETAIN_PAGES of
-// them; past that they go back to the OS. On wasm, which cannot take pages back, they stay as they
-// were.
+// them; past that they go back to the OS.
+// On wasm, which cannot take pages back, they stay as they were.
 typedef struct rc_page_state {
     uintptr_t base;            // address of page 0
     uint32_t used_pages;       // the top: one past the highest page in use or in the pool
@@ -223,6 +223,7 @@ static bool rc_free_runs_meet(uint32_t lower, uint32_t upper)
     if (lower == 0 || upper == 0) {
         return false;
     }
+
     return rc_free_run_end(lower) == upper;
 }
 
@@ -273,6 +274,7 @@ static bool rc_free_run_commit(uint32_t page, uint32_t pages)
     if (pages <= committed) {
         return true;
     }
+
     return rc_heap_commit(rc_mem.base, page + committed, pages - committed);
 }
 
@@ -303,8 +305,8 @@ static uint32_t *rc_pool_link_at(uint32_t page)
 }
 
 
-// Add the pages pages of a chunk at page to the pool, merged with the free runs either side if they
-// meet.
+// Add the pages pages of a chunk at page to the pool,
+// merged with the free runs either side if they meet.
 static void rc_pool_add(uint32_t page, uint32_t pages)
 {
     uint32_t below = rc_pool_below(page);
@@ -467,6 +469,7 @@ static uint32_t rc_pool_take(uint32_t pages)
     if (!best) {
         return 0;
     }
+
     return rc_pool_cut(best, pages);
 }
 
@@ -524,6 +527,7 @@ static uint32_t rc_chunk_acquire_at_least(uint32_t needed, uint32_t wanted)
     if (page != 0 || wanted == needed) {
         return page;
     }
+
     return rc_chunk_acquire(needed);
 }
 
@@ -535,6 +539,7 @@ static uint32_t rc_pages_at_top(uint32_t needed, uint32_t wanted)
     if (rc_pages_grow(wanted)) {
         return wanted;
     }
+
     return rc_pages_grow(needed) ? needed : 0;
 }
 
@@ -547,6 +552,7 @@ static uint32_t rc_pages_after(uint32_t end, uint32_t needed, uint32_t wanted)
     if (end == rc_mem.used_pages) {
         return rc_pages_at_top(needed, wanted);
     }
+
     return rc_pool_take_at(end, needed, wanted);
 }
 
@@ -618,8 +624,8 @@ static bool rc_locked_heap_ready(void)
 }
 
 
-// A first chunk of pages pages for a new arena, setting the page heap up if need be. 0 when out of
-// memory.
+// A first chunk of pages pages for a new arena, setting the page heap up if need be.
+// 0 when out of memory.
 static uint32_t rc_locked_first_chunk(uint32_t pages)
 {
     rc_mutex_lock(&rc_mem_lock);
@@ -748,6 +754,7 @@ static bool rc_arena_extend(rc_arena *a, uint32_t need)
     if (pages > RC_MAX_CHUNK_PAGES) {
         return false;
     }
+
     return rc_arena_grow_chunk(a, (uint32_t)pages);
 }
 

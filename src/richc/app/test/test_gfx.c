@@ -383,7 +383,7 @@ RC_TEST_STEP(gfx, instances_step_through_their_buffer, fix)
 
 // Draw first's triangle in red, then second's in blue, over a depth texture cleared to 1, with
 // the depth test LESS and no culling, returning the surface's centre.
-static rc_vec4f draw_in_depth(rc_arena *arena, uint32_t first, uint32_t second)
+static rc_vec4f draw_in_depth(uint32_t first, uint32_t second, rc_arena *arena)
 {
     rc_gfx_depth_stencil_state depth = {
         .format = RC_GFX_TEXTURE_FORMAT_DEPTH24_PLUS,
@@ -413,9 +413,9 @@ static rc_vec4f draw_in_depth(rc_arena *arena, uint32_t first, uint32_t second)
 RC_TEST_STEP(gfx, the_nearer_shape_is_drawn_whichever_comes_first, fix)
 {
     configure(rc_gfx_surface_preferred_format());
-    RC_CHECK(draw_in_depth(&fix->arena, NEAR, FAR), ==, red);
+    RC_CHECK(draw_in_depth(NEAR, FAR, &fix->arena), ==, red);
     RC_CHECK_TRUE(rc_gfx_present());
-    RC_CHECK(draw_in_depth(&fix->arena, FAR, NEAR), ==, blue);
+    RC_CHECK(draw_in_depth(FAR, NEAR, &fix->arena), ==, blue);
 }
 
 
@@ -599,7 +599,7 @@ RC_TEST_STEP(gfx, an_undrawn_surface_shows_transparent_black, fix)
 
 
 // Clear a surface in color_space to clear, and return what present shows of it.
-static rc_vec4f shown_in(rc_arena *arena, uint8_t color_space, rc_gfx_color clear)
+static rc_vec4f shown_in(uint8_t color_space, rc_gfx_color clear, rc_arena *arena)
 {
     rc_gfx_surface_configure(&(rc_gfx_surface_desc) {.format = rc_gfx_surface_preferred_format(), .color_space = color_space});
     clear_surface(0, clear);
@@ -610,7 +610,7 @@ static rc_vec4f shown_in(rc_arena *arena, uint8_t color_space, rc_gfx_color clea
 RC_TEST_STEP(gfx, srgb_linear_values_are_encoded, fix)
 {
     // The cleared byte 204, linear 0.8, is sRGB's 231.1
-    RC_CHECK(shown_in(&fix->arena, RC_GFX_COLOR_SPACE_SRGB_LINEAR, (rc_gfx_color) {0.8f, 0.8f, 0.8f, 1.0f}), ==,
+    RC_CHECK(shown_in(RC_GFX_COLOR_SPACE_SRGB_LINEAR, (rc_gfx_color) {0.8f, 0.8f, 0.8f, 1.0f}, &fix->arena), ==,
              rc_vec4f_make(231.0f, 231.0f, 231.0f, 255.0f));
 }
 
@@ -634,8 +634,8 @@ RC_TEST_STEP(gfx, display_p3_values_are_converted_to_srgb, fix)
 {
     // The cleared bytes 51, 102, 204, worked out apart: 26.5, 103.5, 211.1 and 109.7, 171.2, 236.6
     rc_gfx_color clear = {0.2f, 0.4f, 0.8f, 1.0f};
-    rc_vec4f p3 = shown_in(&fix->arena, RC_GFX_COLOR_SPACE_DISPLAY_P3, clear);
-    rc_vec4f p3_linear = shown_in(&fix->arena, RC_GFX_COLOR_SPACE_DISPLAY_P3_LINEAR, clear);
+    rc_vec4f p3 = shown_in(RC_GFX_COLOR_SPACE_DISPLAY_P3, clear, &fix->arena);
+    rc_vec4f p3_linear = shown_in(RC_GFX_COLOR_SPACE_DISPLAY_P3_LINEAR, clear, &fix->arena);
 
     RC_CHECK(within_one(p3, rc_vec4f_make(27.0f, 104.0f, 211.0f, 255.0f)), ==, rc_vec4f_make(27.0f, 104.0f, 211.0f, 255.0f));
     RC_CHECK(within_one(p3_linear, rc_vec4f_make(110.0f, 171.0f, 237.0f, 255.0f)), ==, rc_vec4f_make(110.0f, 171.0f, 237.0f, 255.0f));

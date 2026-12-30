@@ -88,6 +88,7 @@ static inline uint32_t RC_MIN_ELEMENT_NAME(RC_MIN_ELEMENT_VIEW view RC_ALGORITHM
     if (view.num == 0) {
         return RC_INDEX_NONE;
     }
+
     return RC_MIN_ELEMENT_OF_SOME_(view RC_ALGORITHM_CTX_ARG_);
 }
 

@@ -49,27 +49,23 @@ static rc_str glsl(const char *source, rc_shader_target target, rc_arena *arena)
     rc_str text = rc_str_from_cstr(source);
     rc_wgsl_lex_result lexed = rc_wgsl_lex(text, arena);
     rc_wgsl_parse_result parsed = rc_wgsl_parse(text, lexed.tokens, arena);
-    rc_wgsl_check_result checked;
-    rc_writer_result written;
-    rc_wgsl_entry entry;
-    rc_mstr code;
 
     if (rc_wgsl_error_is_set(lexed.error) || rc_wgsl_error_is_set(parsed.error)) {
         return RC_STR("doesn't parse");
     }
 
-    checked = rc_wgsl_check(parsed.ast, arena);
+    rc_wgsl_check_result checked = rc_wgsl_check(parsed.ast, arena);
     if (rc_wgsl_error_is_set(checked.error)) {
         return checked.error.message;
     }
 
-    entry = rc_view_wgsl_entry_get(checked.module.entries, 0);
-    written = rc_glsl_write(checked.module, entry, target, arena);
+    rc_wgsl_entry entry = rc_view_wgsl_entry_get(checked.module.entries, 0);
+    rc_writer_result written = rc_glsl_write(checked.module, entry, target, arena);
     if (rc_wgsl_error_is_set(written.error)) {
         return written.error.message;
     }
 
-    code = rc_mstr_from_str(written.declarations, 4096, arena);
+    rc_mstr code = rc_mstr_from_str(written.declarations, 4096, arena);
     rc_mstr_append(&code, written.polyfills, arena);
     rc_mstr_append(&code, written.code, arena);
     save(code.view, target, entry.stage, arena);

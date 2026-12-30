@@ -556,6 +556,13 @@ static void rc_gl_move_contents(const rc_gl_texture *t, rc_gl_encoding encoding)
 }
 
 
+// True if t has contents, and they are not in its GL texture for encoding.
+static bool rc_gl_has_contents_elsewhere(const rc_gl_texture *t, rc_gl_encoding encoding)
+{
+    return t->defined && t->storage.current != encoding;
+}
+
+
 GLuint rc_gl_texture_name_for(rc_gfx_texture texture, uint8_t view_format, bool keep)
 {
     rc_gl_texture *t = rc_genpool_gl_texture_at(&rc_gl_the_backend.textures, texture);
@@ -566,7 +573,7 @@ GLuint rc_gl_texture_name_for(rc_gfx_texture texture, uint8_t view_format, bool 
     }
 
     // What isn't defined reads as zeros, which the render pass clears it to
-    if (keep && t->defined && t->storage.current != encoding) {
+    if (keep && rc_gl_has_contents_elsewhere(t, encoding)) {
         rc_gl_move_contents(t, encoding);
     }
 

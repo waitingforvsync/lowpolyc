@@ -114,6 +114,7 @@ static bool rc_wgsl_float_overflows(rc_str text, bool suffixed)
     if (suffixed) {
         return rc_str_as_f32(number, 0).error == RC_PARSE_ERROR_RANGE;
     }
+
     return rc_str_as_f64(number, 0).error == RC_PARSE_ERROR_RANGE;
 }
 

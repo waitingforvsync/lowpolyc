@@ -182,6 +182,7 @@ RC_TEST(atomic, compare_exchange_loop)
             if (found == held) {
                 break;
             }
+
             held = found;
         }
     }

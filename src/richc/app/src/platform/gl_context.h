@@ -42,8 +42,8 @@ void rc_gl_context_release(rc_gl_context *context);
 rc_gl_proc rc_gl_context_proc(const rc_gl_context *context, const char *name);
 
 // Whether the context has the GL extension called name, as WebGL names it (EXT_color_buffer_float;
-// natively GL_EXT_color_buffer_float). On wasm it is enabled too, as WebGL's are off until asked
-// for.
+// natively GL_EXT_color_buffer_float). On wasm it is enabled too,
+// as WebGL's are off until asked for.
 bool rc_gl_context_enable_extension(const rc_gl_context *context, const char *name);
 
 // The app window, made current so drawing goes to it. None if it cannot be made.

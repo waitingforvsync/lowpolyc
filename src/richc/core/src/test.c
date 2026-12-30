@@ -108,6 +108,7 @@ static void rc_test_append_floats(rc_mstr *text, const float *values, uint32_t n
         if (i > 0) {
             rc_mstr_append(text, RC_STR(", "), arena);
         }
+
         rc_mstr_append_f32(text, values[i], (rc_float_format) {0}, arena);
     }
     rc_mstr_append_char(text, ')', arena);
@@ -122,6 +123,7 @@ static void rc_test_append_ints(rc_mstr *text, const int32_t *values, uint32_t n
         if (i > 0) {
             rc_mstr_append(text, RC_STR(", "), arena);
         }
+
         rc_mstr_append_i32(text, values[i], arena);
     }
     rc_mstr_append_char(text, ')', arena);

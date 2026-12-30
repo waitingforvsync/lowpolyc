@@ -47,8 +47,8 @@ typedef struct golden2_f64 {
 } golden2_f64;
 
 // Golden inputs cover every branch: for asin and acos, tiny, the kernel up to 1/2, either side of
-// 1/2, the square root side up to 1, with its root split and whole either side of 0.975, and
-// negatives.
+// 1/2, the square root side up to 1, with its root split and whole either side
+// of 0.975, and negatives.
 static const golden_f32 asin_golden_f32[] = {
     {0x1p-149f, 0x00000001u},
     {0x1.4484cp-100f, 0x0da24260u},

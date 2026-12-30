@@ -64,8 +64,8 @@ typedef enum rc_app_next {
 
 // The window and the callbacks. Zero fields mean the default, and any callback may be NULL. Input
 // with a callback, and the window being shown, brings a render at the next refresh. Positions are
-// in the window's pixels (the canvas's, on wasm), from its top left; modifiers are rc_modifier
-// bits.
+// in the window's pixels (the canvas's, on wasm), from its top left;
+// modifiers are rc_modifier bits.
 typedef struct rc_app_desc {
     rc_str title;
 

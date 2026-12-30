@@ -14,9 +14,9 @@ add_library(richc_app STATIC
     include/richc/image/image.h
     src/keys.h
     src/loop.h
-    src/gfx/present.h
     src/font/sdf.h
     src/font/ttf.h
+    src/gfx/present.h
     src/platform/gl_context.h
 )
 

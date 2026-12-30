@@ -18,8 +18,9 @@
 // they were sRGB, too dark, and the window's framebuffer can't portably be sRGB in a browser. Nor
 // can an RGBA16_FLOAT one, which a blit can't copy to the window's 8 bits.
 
-#include "gfx/gl/backend.h"
 #include "gfx/present.h"
+
+#include "gfx/gl/backend.h"
 
 // The conversion programs' vertex shader: a triangle covering the target, (-1, -1), (3, -1) and
 // (-1, 3), from the vertex index alone, with no vertex buffers.

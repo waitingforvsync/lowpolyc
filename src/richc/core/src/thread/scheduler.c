@@ -308,7 +308,8 @@ static void rc_scheduler_locked_push(uint32_t index)
     (void)rc_atomic_u32_fetch_add(&rc_sched.queued, 1, RC_MEMORY_ORDER_SEQ_CST);
     if (rc_sched.queue_tail == RC_INDEX_NONE) {
         rc_sched.queue_head = index;
-    } else {
+    }
+    else {
         rc_task_slot_at(rc_sched.queue_tail)->next = index;
     }
 
@@ -323,13 +324,15 @@ static uint32_t rc_scheduler_locked_unlink(uint32_t index)
 
     if (slot->prev == RC_INDEX_NONE) {
         rc_sched.queue_head = slot->next;
-    } else {
+    }
+    else {
         rc_task_slot_at(slot->prev)->next = slot->next;
     }
 
     if (slot->next == RC_INDEX_NONE) {
         rc_sched.queue_tail = slot->prev;
-    } else {
+    }
+    else {
         rc_task_slot_at(slot->next)->prev = slot->prev;
     }
 

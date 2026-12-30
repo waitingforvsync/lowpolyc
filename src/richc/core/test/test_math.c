@@ -683,6 +683,7 @@ RC_TEST(math, picking_float_types)
     RC_CHECK_TRUE(IS_TYPE(rc_copysign(1.0, 1.0), double));
 }
 
+
 RC_TEST(math, sub_overflows_u64)
 {
     RC_CHECK_FALSE(rc_sub_overflows_u64(0, 0));

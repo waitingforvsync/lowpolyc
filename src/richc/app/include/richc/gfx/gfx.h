@@ -425,8 +425,8 @@ typedef enum rc_gfx_load_op {
     RC_GFX_LOAD_OP_LOAD
 } rc_gfx_load_op;
 
-// What a render pass does with an attachment's contents at the end. None, the default, keeps
-// them.
+// What a render pass does with an attachment's contents at the end.
+// None, the default, keeps them.
 typedef enum rc_gfx_store_op {
     RC_GFX_STORE_OP_NONE = 0,
     RC_GFX_STORE_OP_STORE,
@@ -463,8 +463,8 @@ void rc_gfx_render_pass_set_bind_group(rc_gfx_render_pass pass, uint32_t index, 
 // Feed vertex buffer slot from buffer, from offset, size bytes (0: the rest).
 void rc_gfx_render_pass_set_vertex_buffer(rc_gfx_render_pass pass, uint32_t slot, rc_gfx_buffer buffer, uint32_t offset, uint32_t size);
 
-// Draw instance_count instances of vertex_count vertices, starting from first_vertex and
-// first_instance.
+// Draw instance_count instances of vertex_count vertices,
+// starting from first_vertex and first_instance.
 void rc_gfx_render_pass_draw(rc_gfx_render_pass pass, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex,
                              uint32_t first_instance);
 

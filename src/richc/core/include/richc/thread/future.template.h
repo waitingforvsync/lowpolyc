@@ -99,8 +99,8 @@ static inline void RC_FUTURE_RUN_TASK_(void *ctx)
     task->value = task->fn(task->ctx);
 }
 
-// Start fn(ctx) once every one of after's tasks has finished, with the task and its result in
-// arena.
+// Start fn(ctx) once every one of after's tasks has finished,
+// with the task and its result in arena.
 static inline RC_FUTURE_ RC_FUTURE_START_(RC_TASK_FN_ *fn, void *ctx, rc_view_future after, rc_arena *arena)
 {
     RC_FUTURE_TASK_ *task = rc_arena_alloc_aligned(arena, (uint32_t)sizeof(RC_FUTURE_TASK_), (uint32_t)alignof(RC_FUTURE_TASK_));

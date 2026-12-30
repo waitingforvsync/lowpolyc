@@ -28,13 +28,13 @@ add_executable(richc_core_test
     test_mat33f.c
     test_mat34f.c
     test_mat44f.c
-    test_max_element.c
     test_math.c
     test_math_arc.c
     test_math_cbrt.c
     test_math_exp_log_f32.c
     test_math_exp_log_f64.c
     test_math_trig.c
+    test_max_element.c
     test_min_element.c
     test_mstr.c
     test_mutex.c

@@ -477,6 +477,7 @@ static uint32_t random_walk(rc_str s, bool *is_boundary, rc_str_utf8_char *steps
         if (steps[num].cursor <= cursor) {
             return RC_INDEX_NONE;
         }
+
         cursor = steps[num].cursor;
     }
 
@@ -522,6 +523,7 @@ static bool random_back_matches(rc_str s, const rc_str_utf8_char *steps, uint32_
         if (c.codepoint != steps[i - 1].codepoint || c.cursor != start) {
             return false;
         }
+
         cursor = c.cursor;
     }
     return cursor == 0;
@@ -540,6 +542,7 @@ static bool random_whole_matches(rc_str s, const rc_str_utf8_char *steps, uint32
     if (rc_str_utf8_count(s) != num) {
         return false;
     }
+
     return rc_str_utf8_is_valid(s) == valid;
 }
 
@@ -558,6 +561,7 @@ static bool random_string_agrees(rc_str s)
     if (!random_back_matches(s, steps, num)) {
         return false;
     }
+
     return random_whole_matches(s, steps, num);
 }
 
