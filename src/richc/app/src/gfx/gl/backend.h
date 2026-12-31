@@ -1,9 +1,10 @@
 // gfx/gl/backend.h
 //
 // Private to the OpenGL ES 3.0 backend: its objects, the commands encoders record, and the state
-// its files share. gfx.c holds the device, the surface, textures, buffers and framebuffers;
-// pipeline.c shader modules, pipelines, their layouts and bind groups; commands.c recording,
-// replay and the queue; present.c the draws that copy one texture to another, converting its
+// its files share. gfx.c holds the device, the surface, buffers and framebuffers; format.c the
+// table of texture formats; texture.c textures, their views and contents, writes to them, and
+// samplers; pipeline.c shader modules, pipelines, their layouts and bind groups; commands.c
+// recording and replay; present.c the draws that copy one texture to another, converting its
 // colours, and presenting.
 //
 // There is one device, and a GL context belongs to one thread anyway, so the backend's state is
@@ -25,6 +26,10 @@
 // least, a quarter each for the 4 groups. Group g's are 6g onwards, in binding order.
 #define RC_GL_UNIFORM_BUFFERS_PER_GROUP 6
 
+// The widest and highest a texture can be, in WebGPU's compatibility mode. The surface's can be
+// bigger, as its window can.
+#define RC_GL_MAX_TEXTURE_SIZE 4096
+
 // The largest uniform buffer binding ES 3.0 and WebGL2 promise (GL_MAX_UNIFORM_BLOCK_SIZE).
 #define RC_GL_MAX_UNIFORM_BINDING_SIZE 16384u
 
@@ -33,6 +38,44 @@
 
 // The largest vertex buffer stride WebGL allows, where WebGPU allows 2048.
 #define RC_GL_MAX_VERTEX_STRIDE 255u
+
+// The most pairs of a texture and a sampler, each taking a texture unit, that ES 3.0 and WebGL2
+// promise one stage (GL_MAX_TEXTURE_IMAGE_UNITS), and a pipeline's two together.
+#define RC_GL_MAX_STAGE_TEXTURE_UNITS 16
+#define RC_GL_MAX_TEXTURE_UNITS 32
+
+// Every rc_gfx_texture_usage bit.
+#define RC_GL_TEXTURE_USAGES \
+    (RC_GFX_TEXTURE_USAGE_COPY_DST | RC_GFX_TEXTURE_USAGE_TEXTURE_BINDING | RC_GFX_TEXTURE_USAGE_RENDER_ATTACHMENT)
+
+// ---- formats ----
+
+// Whether a texture's format can be drawn to: never (as in WebGPU), always, or with an extension,
+// EXT_color_buffer_float, or for 16-bit floats EXT_color_buffer_half_float will do.
+typedef enum rc_gl_drawing {
+    RC_GL_DRAWING_NONE = 0,
+    RC_GL_DRAWING_ALWAYS,
+    RC_GL_DRAWING_HALF_FLOAT,
+    RC_GL_DRAWING_FLOAT
+} rc_gl_drawing;
+
+// What a texture format is in GL, and what can be done with it.
+typedef struct rc_gl_format {
+    GLenum internal_format;
+    GLenum format;        // with type, how its texels lie in memory
+    GLenum type;
+    uint8_t sample_type;  // rc_shader_sample: what a shader reads it as; FLOAT for normalised ones
+    uint8_t texel_size;   // in bytes
+    uint8_t channels;
+    uint8_t drawing;      // rc_gl_drawing
+    uint8_t twin;         // rc_gfx_texture_format: the same but for being sRGB or not, or NONE
+    bool filterable;      // it can be read through a filtering sampler
+    bool writable;        // rc_gfx_queue_write_texture can write it
+    bool bgra;            // red and blue are swapped in memory
+} rc_gl_format;
+
+// The row for format, an rc_gfx_texture_format that isn't NONE.
+rc_gl_format rc_gl_format_of(uint8_t format);
 
 // ---- commands ----
 
@@ -104,26 +147,31 @@ typedef enum rc_gl_encoding {
 
 // A texture's GL textures. ES 3.0 has no views of another format, so a texture with its format's
 // sRGB twin (or plain twin) among its view formats has a GL texture for each encoding, each made
-// the first time a render pass draws through a view of that encoding, so one never drawn through
-// costs nothing. The contents are in the one drawn to last, and copied to the other when a pass
-// loads through a view of it. A texture without a twin has the one GL texture, made the same way.
+// when it is first needed, so one never used costs nothing.
 typedef struct rc_gl_storage {
     GLuint names[RC_GL_ENCODING_COUNT];  // by rc_gl_encoding, 0 until made
-    uint8_t current;                     // rc_gl_encoding: the one holding the contents
 } rc_gl_storage;
 
-// A texture: its GL textures, its twin, and whether its contents are defined. WebGPU's textures
-// start as zeros, and a discarded attachment reads as zeros again, where GL's are undefined, so a
-// render pass that loads an undefined texture clears it to zeros first.
+// A texture: its GL textures, and which of them hold its contents. Drawing or writing leaves them
+// in one, and reading through the other encoding copies them there too. None holds them at first,
+// or once they are discarded: WebGPU's read as zeros then, where GL's are undefined, so whatever
+// would show them clears them to zeros first.
 typedef struct rc_gl_texture {
     rc_gl_storage storage;
     rc_vec2i size;
     uint32_t mip_level_count;
-    uint8_t format;  // rc_gfx_texture_format
-    uint8_t twin;    // rc_gfx_texture_format: its format's twin, if among its view formats, or NONE
-    bool defined;
-    bool surface;    // the surface's, which owns it
+    uint32_t usage;   // rc_gfx_texture_usage bits
+    uint8_t holders;  // a bit for each rc_gl_encoding whose GL texture holds the contents
+    uint8_t format;   // rc_gfx_texture_format
+    uint8_t twin;     // rc_gfx_texture_format: format's twin, if views can have it, or NONE
+    bool surface;     // the surface's, which owns it
 } rc_gl_texture;
+
+// A sampler: its GL sampler object, and whether it compares.
+typedef struct rc_gl_sampler {
+    GLuint name;
+    bool comparison;
+} rc_gl_sampler;
 
 // A mapped buffer's contents, in an arena of their own, which unmap uploads. {0} when not mapped.
 typedef struct rc_gl_mapping {
@@ -153,8 +201,10 @@ typedef struct rc_gl_formats {
 typedef struct rc_gl_layout_entry {
     uint32_t min_size;
     uint16_t binding;
-    uint8_t type;   // rc_shader_binding_type; NONE past the last
-    uint8_t point;  // its GL uniform buffer binding point
+    uint8_t type;         // rc_shader_binding_type; NONE past the last
+    uint8_t point;        // a uniform buffer's GL binding point
+    uint8_t sample_type;  // a texture's rc_shader_sample
+    bool filtered;        // a texture read with a sampler, so its format must be filterable
 } rc_gl_layout_entry;
 
 // One group of a pipeline's 'auto' layout, in binding order, owned by the pipeline.
@@ -164,10 +214,13 @@ typedef struct rc_gl_bind_group_layout {
     rc_gl_layout_entry entries[RC_GFX_MAX_BIND_GROUP_ENTRIES];
 } rc_gl_bind_group_layout;
 
-// One buffer a bind group binds, at its GL binding point.
+// One thing a bind group binds: part of a buffer, at its GL binding point, a texture or a sampler.
 typedef struct rc_gl_binding {
-    rc_gl_buffer_range range;
+    uint8_t type;   // rc_shader_binding_type
     uint8_t point;
+    rc_gl_buffer_range range;
+    rc_gfx_texture_view view;
+    rc_gfx_sampler sampler;
 } rc_gl_binding;
 
 // A bind group: what it binds, and the pipeline and group whose layout it was made against, which
@@ -179,14 +232,34 @@ typedef struct rc_gl_bind_group {
     rc_gl_binding bindings[RC_GFX_MAX_BIND_GROUP_ENTRIES];
 } rc_gl_bind_group;
 
+// Where a pipeline finds something bound: the group, and the index in its bindings.
+typedef struct rc_gl_binding_index {
+    uint8_t group;
+    uint8_t index;
+} rc_gl_binding_index;
+
+// What one of a pipeline's texture units needs: a texture, and the sampler GLSL combines with it,
+// unless the shader reads it without one.
+typedef struct rc_gl_texture_unit {
+    rc_gl_binding_index texture;
+    rc_gl_binding_index sampler;
+    bool sampled;
+} rc_gl_texture_unit;
+
+// A pipeline's texture units, count of them from GL's first.
+typedef struct rc_gl_texture_units {
+    rc_gl_texture_unit units[RC_GL_MAX_TEXTURE_UNITS];
+    uint32_t count;
+} rc_gl_texture_units;
+
 // The layouts of the vertex buffers a pipeline reads, by slot.
 typedef struct rc_gl_vertex_layouts {
     rc_gfx_vertex_buffer_layout buffers[RC_GFX_MAX_VERTEX_BUFFERS];
 } rc_gl_vertex_layouts;
 
 // A render pipeline: its GL program and vertex array, the state a draw sets, the formats it draws
-// to, the vertex buffers it reads, and its layout's groups: group_count of them, up to the last
-// that has a binding, each of which a draw needs a bind group for.
+// to, the vertex buffers it reads, its texture units, and its layout's groups: group_count of them,
+// up to the last that has a binding, each of which a draw needs a bind group for.
 typedef struct rc_gl_pipeline {
     GLuint program;
     GLuint vertex_array;
@@ -198,14 +271,17 @@ typedef struct rc_gl_pipeline {
     rc_gl_formats targets;
     uint8_t depth_format;  // rc_gfx_texture_format
     rc_gl_vertex_layouts vertex;
+    rc_gl_texture_units textures;
     uint32_t group_count;
     rc_gfx_bind_group_layout layouts[RC_GFX_MAX_BIND_GROUPS];
 } rc_gl_pipeline;
 
-// A command encoder: what it has recorded, and while it records a render pass, what draws check:
-// the pass's formats, and the pipeline, bind groups and vertex buffers set.
+// A command encoder: what it has recorded, and while it records a render pass, what is checked as
+// it does: the command that began the pass, its formats, and the pipeline, bind groups and vertex
+// buffers set.
 typedef struct rc_gl_encoder {
     rc_array_gl_command commands;
+    uint32_t pass_command;
     rc_gl_formats attachments;
     uint8_t depth_format;  // rc_gfx_texture_format
     bool in_render_pass;
@@ -233,6 +309,11 @@ typedef struct rc_gl_framebuffer {
 #define RC_GENPOOL_TYPE rc_gl_texture
 #define RC_GENPOOL_NAME gl_texture
 #define RC_GENPOOL_HANDLE rc_gfx_texture
+#include "richc/genpool.template.h"
+
+#define RC_GENPOOL_TYPE rc_gl_sampler
+#define RC_GENPOOL_NAME gl_sampler
+#define RC_GENPOOL_HANDLE rc_gfx_sampler
 #include "richc/genpool.template.h"
 
 #define RC_GENPOOL_TYPE rc_gl_buffer
@@ -278,6 +359,7 @@ typedef struct rc_gl_framebuffer {
 typedef struct rc_gl_surface {
     rc_gl_storage storage;
     rc_vec2i size;
+    uint32_t usage;       // rc_gfx_texture_usage bits
     uint8_t format;       // rc_gfx_texture_format
     uint8_t twin;         // rc_gfx_texture_format, or NONE
     uint8_t color_space;  // rc_gfx_color_space
@@ -323,6 +405,7 @@ typedef struct rc_gl_backend {
     GLuint window_framebuffer;
 
     rc_genpool_gl_texture textures;
+    rc_genpool_gl_sampler samplers;
     rc_genpool_gl_buffer buffers;
     rc_genpool_gl_shader_module shader_modules;
     rc_genpool_gl_pipeline pipelines;
@@ -343,9 +426,11 @@ typedef struct rc_gl_backend {
     // each made the first time it is needed
     GLuint conversion_programs[RC_GL_CONVERSIONS];
 
-    // Whether RGBA16_FLOAT can be drawn to:
-    // ES 3.0 and WebGL2 need EXT_color_buffer_float or EXT_color_buffer_half_float
-    bool float_attachments;
+    // The extensions GL has: whether floats can be drawn to, or 16-bit ones at least, and the most
+    // a sampler's anisotropy can be, 1 without EXT_texture_filter_anisotropic
+    bool draws_floats;
+    bool draws_half_floats;
+    uint32_t max_anisotropy;
 } rc_gl_backend;
 
 // The device, or {0} if there is none.
@@ -386,20 +471,20 @@ static inline uint32_t rc_gl_vertex_components(uint8_t format)
 // own or our translator's, so a failure is a bug: it is reported, and asserts.
 GLuint rc_gl_program_make(rc_str vertex, rc_str fragment, rc_str what);
 
-// Whether format, an rc_gfx_texture_format, is one we can draw colours to.
-static inline bool rc_gl_is_colour_format(uint8_t format)
+// Whether format, an rc_gfx_texture_format, is a depth one.
+static inline bool rc_gl_is_depth_format(uint8_t format)
 {
-    switch ((rc_gfx_texture_format)format) {
-        case RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM:
-        case RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM_SRGB:
-        case RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM:
-        case RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM_SRGB:
-        case RC_GFX_TEXTURE_FORMAT_RGBA16_FLOAT:
-            return true;
-        default:
-            return false;
-    }
+    return rc_gl_format_of(format).sample_type == RC_SHADER_SAMPLE_DEPTH;
 }
+
+// The encoding of the GL texture for format, an rc_gfx_texture_format.
+static inline rc_gl_encoding rc_gl_encoding_of(uint8_t format)
+{
+    return rc_gl_format_of(format).internal_format == GL_SRGB8_ALPHA8 ? RC_GL_ENCODING_SRGB : RC_GL_ENCODING_PLAIN;
+}
+
+// GL's comparison for an rc_gfx_compare_function that isn't NONE.
+GLenum rc_gl_compare_func(uint8_t compare);
 
 // Whether color_space, an rc_gfx_color_space, holds linear values, not ones encoded with sRGB's
 // transfer function. The conversion shader's LINEAR_SPACE says the same.
@@ -422,10 +507,36 @@ static inline bool rc_gl_is_view_format_of(uint8_t format, const rc_gl_texture *
     return format == t->format || (format == t->twin && format != RC_GFX_TEXTURE_FORMAT_NONE);
 }
 
-// The GL texture of texture to draw to through a view of view_format (colour or depth), made if it
-// is new. If keep, it is given the contents first, from the GL texture that holds them,
-// if it doesn't.
-GLuint rc_gl_texture_name_for(rc_gfx_texture texture, uint8_t view_format, bool keep);
+// Check that this GPU can draw to format, one that WebGPU can: some floats need an extension.
+// Reported, as from where, then asserted, as nothing can be done without it.
+void rc_gl_check_drawable(uint8_t format, rc_str where);
+
+// The twin of format among view_formats, a list of rc_gfx_texture_format ended by the first NONE
+// (with only NONE after it), or NONE. Each must be format or its twin, as in WebGPU.
+uint8_t rc_gl_twin_among(uint8_t format, const uint8_t view_formats[RC_GFX_MAX_VIEW_FORMATS]);
+
+// A new 2D GL texture of internal_format and size, with levels mips, its contents undefined. Read
+// without a sampler, it shows its texels as they are.
+GLuint rc_gl_make_texture(GLenum internal_format, rc_vec2i size, uint32_t levels);
+
+// Delete storage's GL textures, and the framebuffers drawing to them, and zero it.
+void rc_gl_release_storage(rc_gl_storage *storage);
+
+// The encoding of a GL texture holding t's contents, which must be defined: its format's own if it
+// does, or else its twin's.
+rc_gl_encoding rc_gl_holder_of(const rc_gl_texture *t);
+
+// The GL texture of texture to draw to through a view of view_format, which holds the contents
+// from then on. If keep, it is given them first if it doesn't have them, or zeros if they are
+// undefined.
+GLuint rc_gl_texture_for_drawing(rc_gfx_texture texture, uint8_t view_format, bool keep);
+
+// The GL texture of texture to read through a view of view_format, given the contents first if it
+// doesn't have them, or zeros if they are undefined.
+GLuint rc_gl_texture_for_reading(rc_gfx_texture texture, uint8_t view_format);
+
+// Swap red and blue in each of count texels, of 4 bytes, from RGBA to BGRA or back.
+void rc_gl_swap_red_and_blue(uint8_t *texels, uint32_t count);
 
 // Copy the GL texture source, of size pixels, to the framebuffer bound for drawing, as conversion
 // says. Only its first mip is copied.
@@ -434,9 +545,12 @@ void rc_gl_convert(GLuint source, rc_vec2i size, rc_gl_conversion conversion);
 // The framebuffer drawing to the GL textures color and depth (0 for none), made the first time.
 GLuint rc_gl_framebuffer_for(GLuint color, GLuint depth);
 
-// Clear the colour buffer of the framebuffer bound for drawing to colour, unlimited by the scissor
-// or the colour mask, as WebGPU's clears are.
-void rc_gl_clear_color(rc_gfx_color colour);
+// Forget and delete every framebuffer drawing to the GL texture, which is going.
+void rc_gl_forget_framebuffers_of(GLuint texture);
+
+// Clear the colour buffer of the framebuffer bound for drawing, which is of format, to colour,
+// unlimited by the scissor or the colour mask, as WebGPU's clears are.
+void rc_gl_clear_color(rc_gfx_color colour, uint8_t format);
 
 // Clear the depth buffer of the framebuffer bound for drawing to depth, unlimited by the scissor or
 // the depth mask, as WebGPU's clears are.

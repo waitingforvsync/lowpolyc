@@ -72,29 +72,6 @@ static rc_image make_image(rc_arena *arena)
 }
 
 
-// Make the image and upload it into a texture.
-static rc_gfx_texture make_cube_texture(void)
-{
-    rc_arena arena = rc_arena_make_default();
-    rc_image image = make_image(&arena);
-    rc_vec3i size = {.x = image.size.x, .y = image.size.y, .z = 1};
-    rc_gfx_texture texture = rc_gfx_texture_make(&(rc_gfx_texture_desc) {
-        .size = size,
-        .format = RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM,
-        .usage = RC_GFX_TEXTURE_USAGE_TEXTURE_BINDING | RC_GFX_TEXTURE_USAGE_COPY_DST,
-    });
-
-    rc_gfx_queue_write_texture(
-        (rc_gfx_texel_copy_texture_info) {.texture = texture},
-        image.pixels.view,
-        (rc_gfx_texel_copy_buffer_layout) {.bytes_per_row = image.stride},
-        size
-    );
-    rc_arena_release(&arena);
-    return texture;
-}
-
-
 static void init(void *user)
 {
     (void)user;
@@ -163,7 +140,22 @@ static void init(void *user)
         .usage = RC_GFX_BUFFER_USAGE_UNIFORM | RC_GFX_BUFFER_USAGE_COPY_DST,
     });
 
-    rc_gfx_texture cube_texture = make_cube_texture();
+    // Make the image and upload it into a texture.
+    rc_arena arena = rc_arena_make_default();
+    rc_image image = make_image(&arena);
+    rc_gfx_texture cube_texture = rc_gfx_texture_make(&(rc_gfx_texture_desc) {
+        .size = rc_vec3i_make(image.size.x, image.size.y, 1),
+        .format = RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM,
+        .usage = RC_GFX_TEXTURE_USAGE_TEXTURE_BINDING | RC_GFX_TEXTURE_USAGE_COPY_DST,
+    });
+
+    rc_gfx_queue_write_texture(
+        (rc_gfx_texel_copy_texture_info) {.texture = cube_texture},
+        image.pixels.view,
+        (rc_gfx_texel_copy_buffer_layout) {.bytes_per_row = image.stride},
+        rc_vec3i_make(image.size.x, image.size.y, 1)
+    );
+    rc_arena_release(&arena);
 
     // Create a sampler with linear filtering for smooth interpolation.
     rc_gfx_sampler sampler = rc_gfx_sampler_make(&(rc_gfx_sampler_desc) {

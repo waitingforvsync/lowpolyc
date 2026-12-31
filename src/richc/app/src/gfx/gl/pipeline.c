@@ -7,6 +7,10 @@
 // the layout, not the program: group g's uniform buffers take points from
 // RC_GL_UNIFORM_BUFFERS_PER_GROUP * g on, in binding order. So a bind group knows its points
 // without its pipeline, and set_bind_group is glBindBufferRange calls.
+//
+// Texture units are the pipeline's instead. GLSL combines a texture with a sampler in one unit, and
+// which pairs there are is the shaders' business, so each pair they use has a unit, and draws bind
+// its texture and sampler from the bind groups set.
 
 #include "gfx/gl/backend.h"
 #include "richc/print.h"
@@ -193,24 +197,39 @@ static uint32_t rc_gl_uniform_min_size(uint32_t min_size)
 }
 
 
-// Add binding to its group in layout, in binding order, or if a stage before added it, merge it:
-// the two must agree on its type, and its least size is the larger of theirs.
-static void rc_gl_add_binding(rc_gl_layout *layout, rc_shader_binding binding)
+// Merge entry into existing, which a stage or slot before added for the same binding: they must
+// agree on what it is. Its least size is the larger of theirs, and it is filtered if either is.
+static void rc_gl_merge_entry(rc_gl_layout_entry *existing, rc_gl_layout_entry entry)
+{
+    RC_ASSERT(existing->type == entry.type && existing->sample_type == entry.sample_type);
+    existing->min_size = rc_max_u32(existing->min_size, entry.min_size);
+    existing->filtered = existing->filtered || entry.filtered;
+}
+
+
+// Add binding to its group in layout, in binding order, or merge it if it is there already.
+// filtered says whether it is a texture read with a sampler.
+static void rc_gl_add_binding(rc_gl_layout *layout, rc_shader_binding binding, bool filtered)
 {
     RC_ASSERT(binding.group < RC_GFX_MAX_BIND_GROUPS);
 
     rc_gl_layout_entry *entries = layout->groups[binding.group];
     uint32_t count = rc_gl_entry_count(entries);
-    uint32_t min_size = rc_gl_uniform_min_size(binding.min_size);
     uint32_t at = 0;
+    rc_gl_layout_entry entry = {
+        .min_size = rc_gl_uniform_min_size(binding.min_size),
+        .binding = binding.binding,
+        .type = binding.type,
+        .sample_type = binding.sample_type,
+        .filtered = filtered
+    };
 
     while (at < count && entries[at].binding < binding.binding) {
         at++;
     }
 
     if (at < count && entries[at].binding == binding.binding) {
-        RC_ASSERT(entries[at].type == binding.type);
-        entries[at].min_size = rc_max_u32(entries[at].min_size, min_size);
+        rc_gl_merge_entry(&entries[at], entry);
         return;
     }
 
@@ -219,34 +238,76 @@ static void rc_gl_add_binding(rc_gl_layout *layout, rc_shader_binding binding)
         entries[i] = entries[i - 1];
     }
 
-    entries[at] = (rc_gl_layout_entry) {.min_size = min_size, .binding = binding.binding, .type = binding.type};
+    entries[at] = entry;
 }
 
 
-// Add the bindings stage's program uses to layout. Only uniform buffers can be bound so far.
+// The binding of stage's package that index names.
+static rc_shader_binding rc_gl_stage_binding(rc_gl_stage stage, uint16_t index)
+{
+    return rc_view_shader_binding_get(stage.package->bindings, index);
+}
+
+
+// Add the texture slot of stage names to layout, and the sampler it is read with, if any. Only 2D
+// textures can be bound so far.
+static void rc_gl_add_texture(rc_gl_layout *layout, rc_gl_stage stage, rc_shader_slot slot)
+{
+    rc_shader_binding texture = rc_gl_stage_binding(stage, slot.binding);
+
+    RC_ASSERT(texture.dimension == RC_SHADER_DIMENSION_2D && !texture.multisampled);
+    rc_gl_add_binding(layout, texture, slot.sampler != RC_SHADER_NONE);
+    if (slot.sampler == RC_SHADER_NONE) {
+        return;
+    }
+
+    rc_shader_binding sampler = rc_gl_stage_binding(stage, slot.sampler);
+
+    // A plain sampler in an 'auto' layout is a filtering one, which can't read depth
+    RC_ASSERT(sampler.type == RC_SHADER_BINDING_TYPE_COMPARISON_SAMPLER || texture.sample_type != RC_SHADER_SAMPLE_DEPTH);
+    rc_gl_add_binding(layout, sampler, false);
+}
+
+
+// Add the bindings stage's program uses to layout: uniform buffers, textures and samplers.
 static void rc_gl_add_stage_bindings(rc_gl_layout *layout, rc_gl_stage stage)
 {
+    uint32_t textures = 0;
+
     for (uint32_t i = 0; i < stage.program.slots.num; i++) {
         rc_shader_slot slot = rc_view_shader_slot_get(stage.program.slots, i);
-        rc_shader_binding binding = rc_view_shader_binding_get(stage.package->bindings, slot.binding);
+        rc_shader_binding binding = rc_gl_stage_binding(stage, slot.binding);
 
-        RC_ASSERT(binding.type == RC_SHADER_BINDING_TYPE_UNIFORM_BUFFER && slot.sampler == RC_SHADER_NONE);
-        rc_gl_add_binding(layout, binding);
+        if (binding.type == RC_SHADER_BINDING_TYPE_TEXTURE) {
+            rc_gl_add_texture(layout, stage, slot);
+            textures++;
+        }
+        else {
+            RC_ASSERT(binding.type == RC_SHADER_BINDING_TYPE_UNIFORM_BUFFER);
+            rc_gl_add_binding(layout, binding, false);
+        }
     }
+
+    RC_ASSERT(textures <= RC_GL_MAX_STAGE_TEXTURE_UNITS);
 }
 
 
-// Give each binding in layout its GL binding point: group g's uniform buffers in binding order from
+// Give each uniform buffer in layout its GL binding point: group g's in binding order from
 // RC_GL_UNIFORM_BUFFERS_PER_GROUP * g.
 static void rc_gl_assign_points(rc_gl_layout *layout)
 {
     for (uint32_t g = 0; g < RC_GFX_MAX_BIND_GROUPS; g++) {
         uint32_t count = rc_gl_entry_count(layout->groups[g]);
+        uint32_t buffers = 0;
 
-        RC_ASSERT(count <= RC_GL_UNIFORM_BUFFERS_PER_GROUP);
         for (uint32_t i = 0; i < count; i++) {
-            layout->groups[g][i].point = (uint8_t)(RC_GL_UNIFORM_BUFFERS_PER_GROUP * g + i);
+            if (layout->groups[g][i].type == RC_SHADER_BINDING_TYPE_UNIFORM_BUFFER) {
+                layout->groups[g][i].point = (uint8_t)(RC_GL_UNIFORM_BUFFERS_PER_GROUP * g + buffers);
+                buffers++;
+            }
         }
+
+        RC_ASSERT(buffers <= RC_GL_UNIFORM_BUFFERS_PER_GROUP);
     }
 }
 
@@ -263,15 +324,15 @@ static rc_gl_layout rc_gl_auto_layout(rc_gl_stage vertex, rc_gl_stage fragment)
 }
 
 
-// The binding point layout gives binding in group.
-static uint8_t rc_gl_point_of(const rc_gl_layout *layout, uint32_t group, uint32_t binding)
+// Where binding is in layout.
+static rc_gl_binding_index rc_gl_index_of(const rc_gl_layout *layout, rc_shader_binding binding)
 {
-    const rc_gl_layout_entry *entries = layout->groups[group];
+    const rc_gl_layout_entry *entries = layout->groups[binding.group];
     uint32_t count = rc_gl_entry_count(entries);
 
     for (uint32_t i = 0; i < count; i++) {
-        if (entries[i].binding == binding) {
-            return entries[i].point;
+        if (entries[i].binding == binding.binding) {
+            return (rc_gl_binding_index) {.group = binding.group, .index = (uint8_t)i};
         }
     }
 
@@ -279,21 +340,116 @@ static uint8_t rc_gl_point_of(const rc_gl_layout *layout, uint32_t group, uint32
 }
 
 
-// Point each uniform block stage's program declares in program at its binding point in layout.
-// A block the linker found unused has no index, and needs no point.
-static void rc_gl_bind_blocks(GLuint program, rc_gl_stage stage, const rc_gl_layout *layout)
+// Point the uniform block called name in program at the binding point of the entry at. A block the
+// linker found unused has no index, and needs no point.
+static void rc_gl_bind_block(GLuint program, const char *name, const rc_gl_layout *layout, rc_gl_binding_index at)
+{
+    GLuint block = rc_glGetUniformBlockIndex(program, name);
+
+    if (block != GL_INVALID_INDEX) {
+        rc_glUniformBlockBinding(program, block, layout->groups[at.group][at.index].point);
+    }
+}
+
+
+// True if a and b are the same.
+static bool rc_gl_is_same_index(rc_gl_binding_index a, rc_gl_binding_index b)
+{
+    return a.group == b.group && a.index == b.index;
+}
+
+
+// True if a and b need the same texture and sampler.
+static bool rc_gl_is_same_unit(rc_gl_texture_unit a, rc_gl_texture_unit b)
+{
+    if (a.sampled != b.sampled || !rc_gl_is_same_index(a.texture, b.texture)) {
+        return false;
+    }
+
+    return !a.sampled || rc_gl_is_same_index(a.sampler, b.sampler);
+}
+
+
+// Which of units is unit, or their count if none is.
+static uint32_t rc_gl_find_unit(const rc_gl_texture_units *units, rc_gl_texture_unit unit)
+{
+    uint32_t i = 0;
+
+    while (i < units->count && !rc_gl_is_same_unit(units->units[i], unit)) {
+        i++;
+    }
+
+    return i;
+}
+
+
+// What a texture unit needs for the texture slot of stage names.
+static rc_gl_texture_unit rc_gl_unit_of(rc_gl_stage stage, rc_shader_slot slot, const rc_gl_layout *layout)
+{
+    bool sampled = slot.sampler != RC_SHADER_NONE;
+
+    return (rc_gl_texture_unit) {
+        .texture = rc_gl_index_of(layout, rc_gl_stage_binding(stage, slot.binding)),
+        .sampler = sampled ? rc_gl_index_of(layout, rc_gl_stage_binding(stage, slot.sampler)) : (rc_gl_binding_index) {0},
+        .sampled = sampled
+    };
+}
+
+
+// Add to units what each texture slot of stage needs, unless the other stage already has.
+static void rc_gl_add_stage_units(rc_gl_texture_units *units, rc_gl_stage stage, const rc_gl_layout *layout)
 {
     for (uint32_t i = 0; i < stage.program.slots.num; i++) {
         rc_shader_slot slot = rc_view_shader_slot_get(stage.program.slots, i);
-        rc_shader_binding binding = rc_view_shader_binding_get(stage.package->bindings, slot.binding);
-        char name[64] = {0};
 
-        RC_ASSERT(slot.name.len < sizeof(name));
+        if (rc_gl_stage_binding(stage, slot.binding).type != RC_SHADER_BINDING_TYPE_TEXTURE) {
+            continue;
+        }
 
-        GLuint block = rc_glGetUniformBlockIndex(program, rc_str_as_cstr(slot.name, name, sizeof(name)));
+        rc_gl_texture_unit unit = rc_gl_unit_of(stage, slot, layout);
 
-        if (block != GL_INVALID_INDEX) {
-            rc_glUniformBlockBinding(program, block, rc_gl_point_of(layout, binding.group, binding.binding));
+        if (rc_gl_find_unit(units, unit) == units->count) {
+            RC_ASSERT(units->count < RC_GL_MAX_TEXTURE_UNITS);
+            units->units[units->count] = unit;
+            units->count++;
+        }
+    }
+}
+
+
+// The texture units a pipeline of vertex and fragment needs, one for each pair of a texture and a
+// sampler (or none) that either reads.
+static rc_gl_texture_units rc_gl_units_of(rc_gl_stage vertex, rc_gl_stage fragment, const rc_gl_layout *layout)
+{
+    rc_gl_texture_units units = {0};
+
+    rc_gl_add_stage_units(&units, vertex, layout);
+    rc_gl_add_stage_units(&units, fragment, layout);
+    return units;
+}
+
+
+// Point each uniform block that stage's code declares in program, which is in use, at its binding
+// point in layout, and each combined sampler at its texture unit in units. The linker leaves out a
+// sampler nothing uses, whose location GL then ignores.
+static void rc_gl_bind_slots(GLuint program, rc_gl_stage stage, const rc_gl_layout *layout, const rc_gl_texture_units *units)
+{
+    for (uint32_t i = 0; i < stage.program.slots.num; i++) {
+        rc_shader_slot slot = rc_view_shader_slot_get(stage.program.slots, i);
+        rc_shader_binding binding = rc_gl_stage_binding(stage, slot.binding);
+        char buffer[64] = {0};
+
+        RC_ASSERT(slot.name.len < sizeof(buffer));
+
+        const char *name = rc_str_as_cstr(slot.name, buffer, sizeof(buffer));
+
+        if (binding.type == RC_SHADER_BINDING_TYPE_TEXTURE) {
+            uint32_t unit = rc_gl_find_unit(units, rc_gl_unit_of(stage, slot, layout));
+
+            rc_glUniform1i(rc_glGetUniformLocation(program, name), (GLint)unit);
+        }
+        else {
+            rc_gl_bind_block(program, name, layout, rc_gl_index_of(layout, binding));
         }
     }
 }
@@ -368,8 +524,7 @@ static GLenum rc_gl_cull_face(uint8_t cull_mode)
 }
 
 
-// GL's depth function for an rc_gfx_compare_function, which a depth test needs.
-static GLenum rc_gl_depth_func(uint8_t compare)
+GLenum rc_gl_compare_func(uint8_t compare)
 {
     switch ((rc_gfx_compare_function)compare) {
         case RC_GFX_COMPARE_FUNCTION_NEVER:
@@ -394,14 +549,34 @@ static GLenum rc_gl_depth_func(uint8_t compare)
 }
 
 
-// True if fragment writes a float colour at location, as a target of a UNORM format needs.
-static bool rc_gl_has_float_output(rc_shader_entry_point fragment, uint32_t location)
+// True if output, an rc_shader_format, is of what sample_type, an rc_shader_sample, is of (floats,
+// say), with channels components at least.
+static bool rc_gl_output_fits(uint8_t output, uint8_t sample_type, uint32_t channels)
 {
+    switch ((rc_shader_sample)sample_type) {
+        case RC_SHADER_SAMPLE_FLOAT:
+            return output >= RC_SHADER_FORMAT_FLOAT32 + channels - 1 && output <= RC_SHADER_FORMAT_FLOAT32X4;
+        case RC_SHADER_SAMPLE_SINT:
+            return output >= RC_SHADER_FORMAT_SINT32 + channels - 1 && output <= RC_SHADER_FORMAT_SINT32X4;
+        case RC_SHADER_SAMPLE_UINT:
+            return output >= RC_SHADER_FORMAT_UINT32 + channels - 1 && output <= RC_SHADER_FORMAT_UINT32X4;
+        default:
+            return false;
+    }
+}
+
+
+// True if fragment writes a colour at location that a target of format, an rc_gfx_texture_format,
+// can take, as WebGPU requires.
+static bool rc_gl_has_output_for(rc_shader_entry_point fragment, uint32_t location, uint8_t format)
+{
+    rc_gl_format f = rc_gl_format_of(format);
+
     for (uint32_t i = 0; i < fragment.outputs.num; i++) {
         rc_shader_location output = rc_view_shader_location_get(fragment.outputs, i);
 
         if (output.location == location) {
-            return output.format >= RC_SHADER_FORMAT_FLOAT32 && output.format <= RC_SHADER_FORMAT_FLOAT32X4;
+            return rc_gl_output_fits(output.format, f.sample_type, f.channels);
         }
     }
 
@@ -409,20 +584,44 @@ static bool rc_gl_has_float_output(rc_shader_entry_point fragment, uint32_t loca
 }
 
 
-// The formats of desc's colour targets, checking that the list has no gaps, that each is one we can
-// draw to, and that fragment writes a colour of the right type for each.
+// True if blend is {0}, no blending.
+static bool rc_gl_is_unblended(const rc_gfx_blend_state *blend)
+{
+    rc_gfx_blend_state none = {0};
+
+    return rc_memcmp(blend, &none, sizeof(none)) == 0;
+}
+
+
+// Check that fragment can draw to target, its colour target i. Blending and write masks are still
+// to come.
+static void rc_gl_check_target(const rc_gfx_color_target_state *target, rc_shader_entry_point fragment, uint32_t i)
+{
+    rc_gl_check_drawable(target->format, RC_STR("rc_gfx_render_pipeline_make"));
+    RC_ASSERT(rc_gl_has_output_for(fragment, i, target->format));
+    RC_ASSERT(rc_gl_is_unblended(&target->blend));
+    RC_ASSERT(target->write_mask == 0 || target->write_mask == RC_GFX_COLOR_WRITE_ALL);
+}
+
+
+// The formats of desc's colour targets, checking that the list has no gaps, and that fragment can
+// draw to each.
 static rc_gl_formats rc_gl_target_formats(const rc_gfx_fragment_state *desc, rc_shader_entry_point fragment)
 {
     rc_gl_formats targets = {0};
     bool ended = false;
 
     for (uint32_t i = 0; i < RC_GFX_MAX_COLOR_ATTACHMENTS; i++) {
-        uint8_t format = desc->targets[i].format;
+        const rc_gfx_color_target_state *target = &desc->targets[i];
 
-        ended = ended || format == RC_GFX_TEXTURE_FORMAT_NONE;
-        RC_ASSERT(!ended || format == RC_GFX_TEXTURE_FORMAT_NONE);
-        RC_ASSERT(ended || (rc_gl_is_colour_format(format) && rc_gl_has_float_output(fragment, i)));
-        targets.formats[i] = format;
+        ended = ended || target->format == RC_GFX_TEXTURE_FORMAT_NONE;
+        if (ended) {
+            RC_ASSERT(target->format == RC_GFX_TEXTURE_FORMAT_NONE);
+            continue;
+        }
+
+        rc_gl_check_target(target, fragment, i);
+        targets.formats[i] = target->format;
     }
 
     return targets;
@@ -525,13 +724,15 @@ static uint32_t rc_gl_group_count(const rc_gl_layout *layout)
 }
 
 
-// The GL program for vertex and fragment, with its uniform blocks pointed at layout's points.
-static GLuint rc_gl_make_program(rc_gl_stage vertex, rc_gl_stage fragment, const rc_gl_layout *layout)
+// The GL program for vertex and fragment, with its uniform blocks pointed at layout's points, and
+// its combined samplers at units.
+static GLuint rc_gl_make_program(rc_gl_stage vertex, rc_gl_stage fragment, const rc_gl_layout *layout, const rc_gl_texture_units *units)
 {
     GLuint program = rc_gl_program_make(rc_gl_stage_code(vertex), rc_gl_stage_code(fragment), RC_STR("rc_gfx_render_pipeline_make"));
 
-    rc_gl_bind_blocks(program, vertex, layout);
-    rc_gl_bind_blocks(program, fragment, layout);
+    rc_glUseProgram(program);
+    rc_gl_bind_slots(program, vertex, layout, units);
+    rc_gl_bind_slots(program, fragment, layout, units);
     return program;
 }
 
@@ -544,7 +745,7 @@ static void rc_gl_check_depth_stencil(const rc_gfx_depth_stencil_state *desc)
         return;
     }
 
-    RC_ASSERT(desc->format == RC_GFX_TEXTURE_FORMAT_DEPTH24_PLUS);
+    RC_ASSERT(rc_gl_is_depth_format(desc->format));
     RC_ASSERT(desc->depth_compare != RC_GFX_COMPARE_FUNCTION_NONE);
 }
 
@@ -559,22 +760,24 @@ rc_gfx_render_pipeline rc_gfx_render_pipeline_make(const rc_gfx_render_pipeline_
     rc_gl_stage vertex = rc_gl_stage_of(desc->vertex.module, desc->vertex.entry_point, RC_SHADER_STAGE_VERTEX);
     rc_gl_stage fragment = rc_gl_stage_of(desc->fragment.module, desc->fragment.entry_point, RC_SHADER_STAGE_FRAGMENT);
     rc_gl_layout layout = rc_gl_auto_layout(vertex, fragment);
+    rc_gl_texture_units units = rc_gl_units_of(vertex, fragment, &layout);
     bool depth = desc->depth_stencil.format != RC_GFX_TEXTURE_FORMAT_NONE;
 
     rc_gl_check_vertex_input(&desc->vertex, vertex.entry);
     rc_gl_check_depth_stencil(&desc->depth_stencil);
 
     rc_gl_pipeline p = {
-        .program = rc_gl_make_program(vertex, fragment, &layout),
+        .program = rc_gl_make_program(vertex, fragment, &layout, &units),
         .vertex_array = rc_gl_make_vertex_array(desc->vertex.buffers),
         .mode = rc_gl_mode(desc->primitive.topology),
         .front_face = rc_gl_front_face(desc->primitive.front_face),
         .cull_face = rc_gl_cull_face(desc->primitive.cull_mode),
-        .depth_func = depth ? rc_gl_depth_func(desc->depth_stencil.depth_compare) : 0,
+        .depth_func = depth ? rc_gl_compare_func(desc->depth_stencil.depth_compare) : 0,
         .depth_write = desc->depth_stencil.depth_write_enabled ? GL_TRUE : GL_FALSE,
         .targets = rc_gl_target_formats(&desc->fragment, fragment.entry),
         .depth_format = desc->depth_stencil.format,
         .vertex = rc_gl_vertex_layouts_of(&desc->vertex),
+        .textures = units,
         .group_count = rc_gl_group_count(&layout)
     };
 
@@ -613,13 +816,40 @@ rc_gfx_bind_group_layout rc_gfx_render_pipeline_bind_group_layout(rc_gfx_render_
 
 // ---- bind groups ----
 
-// The index in desc of the entry that binds binding, which there must be one of. Its list ends at
-// its first entry with no buffer.
-static uint32_t rc_gl_entry_for(const rc_gfx_bind_group_desc *desc, uint32_t binding)
+// How many of its three resources r has set: none at the end of an entry list, and otherwise one.
+static uint32_t rc_gl_resource_count(const rc_gfx_binding_resource *r)
+{
+    uint32_t sampler = rc_gfx_sampler_is_none(r->sampler) ? 0 : 1;
+    uint32_t texture = rc_gfx_texture_is_none(r->texture_view.texture) ? 0 : 1;
+    uint32_t buffer = rc_gfx_buffer_is_none(r->buffer) ? 0 : 1;
+
+    return sampler + texture + buffer;
+}
+
+
+// How many entries desc has: those before the first with no resource, after which none may have
+// one. Each has only one.
+static uint32_t rc_gl_bind_group_entry_count(const rc_gfx_bind_group_desc *desc)
+{
+    uint32_t count = 0;
+
+    for (uint32_t i = 0; i < RC_GFX_MAX_BIND_GROUP_ENTRIES; i++) {
+        uint32_t resources = rc_gl_resource_count(&desc->entries[i].resource);
+
+        RC_ASSERT(resources == 0 || (resources == 1 && count == i));
+        count += resources;
+    }
+
+    return count;
+}
+
+
+// The index of the entry that binds binding among desc's first count, which there must be one of.
+static uint32_t rc_gl_entry_for(const rc_gfx_bind_group_desc *desc, uint32_t count, uint32_t binding)
 {
     uint32_t found = RC_INDEX_NONE;
 
-    for (uint32_t i = 0; i < RC_GFX_MAX_BIND_GROUP_ENTRIES && !rc_gfx_buffer_is_none(desc->entries[i].resource.buffer); i++) {
+    for (uint32_t i = 0; i < count; i++) {
         if (desc->entries[i].binding == binding) {
             RC_ASSERT(found == RC_INDEX_NONE);
             found = i;
@@ -631,33 +861,86 @@ static uint32_t rc_gl_entry_for(const rc_gfx_bind_group_desc *desc, uint32_t bin
 }
 
 
-// What a bind group binds for layout's entry, from r: a range of a uniform buffer, at a
-// multiple of 256, no smaller than the binding needs and no larger than GL ES allows.
-static rc_gl_binding rc_gl_binding_of(rc_gl_layout_entry layout, rc_gfx_binding_resource r)
+// What a bind group binds for layout's entry, from r: a range of a uniform buffer, at a multiple of
+// 256, no smaller than the binding needs and no larger than GL ES allows.
+static rc_gl_binding rc_gl_buffer_binding(rc_gl_layout_entry layout, const rc_gfx_binding_resource *r)
 {
-    rc_gl_buffer buffer = rc_genpool_gl_buffer_get(&rc_gl_the_backend.buffers, r.buffer);
+    rc_gl_buffer buffer = rc_genpool_gl_buffer_get(&rc_gl_the_backend.buffers, r->buffer);
 
     RC_ASSERT(buffer.usage & RC_GFX_BUFFER_USAGE_UNIFORM);
-    RC_ASSERT(r.offset % RC_GL_UNIFORM_OFFSET_ALIGNMENT == 0 && r.offset <= buffer.size);
+    RC_ASSERT(r->offset % RC_GL_UNIFORM_OFFSET_ALIGNMENT == 0 && r->offset <= buffer.size);
 
-    uint32_t size = r.size ? r.size : buffer.size - r.offset;
+    uint32_t size = r->size ? r->size : buffer.size - r->offset;
 
-    RC_ASSERT(size <= buffer.size - r.offset);
+    RC_ASSERT(size <= buffer.size - r->offset);
     RC_ASSERT(size >= layout.min_size && size <= RC_GL_MAX_UNIFORM_BINDING_SIZE);
-    return (rc_gl_binding) {.range = {.buffer = r.buffer, .offset = r.offset, .size = size}, .point = layout.point};
+    return (rc_gl_binding) {
+        .type = layout.type,
+        .point = layout.point,
+        .range = {.buffer = r->buffer, .offset = r->offset, .size = size}
+    };
 }
 
 
-// How many entries desc has: those before the first with no buffer.
-static uint32_t rc_gl_bind_group_entry_count(const rc_gfx_bind_group_desc *desc)
+// True if a shader that reads a texture as layout's entry says can read format, an
+// rc_gfx_texture_format. One that reads floats without a sampler can read any float format, and any
+// depth one.
+static bool rc_gl_can_read(rc_gl_layout_entry layout, uint8_t format)
 {
-    uint32_t count = 0;
+    rc_gl_format f = rc_gl_format_of(format);
 
-    while (count < RC_GFX_MAX_BIND_GROUP_ENTRIES && !rc_gfx_buffer_is_none(desc->entries[count].resource.buffer)) {
-        count++;
+    if (layout.sample_type != RC_SHADER_SAMPLE_FLOAT) {
+        return f.sample_type == layout.sample_type;
     }
 
-    return count;
+    if (layout.filtered) {
+        return f.filterable;
+    }
+
+    return f.sample_type == RC_SHADER_SAMPLE_FLOAT || f.sample_type == RC_SHADER_SAMPLE_DEPTH;
+}
+
+
+// What a bind group binds for layout's entry, from r: a view of a texture made to be bound, of a
+// format the shader can read as it does.
+static rc_gl_binding rc_gl_texture_binding(rc_gl_layout_entry layout, const rc_gfx_binding_resource *r)
+{
+    rc_gfx_texture_view view = r->texture_view;
+    rc_gl_texture t = rc_genpool_gl_texture_get(&rc_gl_the_backend.textures, view.texture);
+
+    RC_ASSERT(t.usage & RC_GFX_TEXTURE_USAGE_TEXTURE_BINDING);
+    RC_ASSERT(view.dimension == RC_GFX_TEXTURE_VIEW_DIMENSION_2D && rc_gl_is_view_format_of(view.format, &t));
+    RC_ASSERT(rc_gl_can_read(layout, view.format));
+    return (rc_gl_binding) {.type = layout.type, .view = view};
+}
+
+
+// What a bind group binds for layout's entry, from r: a sampler that compares, or doesn't, as the
+// shader expects.
+static rc_gl_binding rc_gl_sampler_binding(rc_gl_layout_entry layout, const rc_gfx_binding_resource *r)
+{
+    rc_gl_sampler sampler = rc_genpool_gl_sampler_get(&rc_gl_the_backend.samplers, r->sampler);
+
+    RC_ASSERT(sampler.comparison == (layout.type == RC_SHADER_BINDING_TYPE_COMPARISON_SAMPLER));
+    return (rc_gl_binding) {.type = layout.type, .sampler = r->sampler};
+}
+
+
+// What a bind group binds for layout's entry, from r, whose one resource must be of its type: the
+// others' handles are none, which their pools catch.
+static rc_gl_binding rc_gl_binding_of(rc_gl_layout_entry layout, const rc_gfx_binding_resource *r)
+{
+    switch ((rc_shader_binding_type)layout.type) {
+        case RC_SHADER_BINDING_TYPE_UNIFORM_BUFFER:
+            return rc_gl_buffer_binding(layout, r);
+        case RC_SHADER_BINDING_TYPE_TEXTURE:
+            return rc_gl_texture_binding(layout, r);
+        case RC_SHADER_BINDING_TYPE_SAMPLER:
+        case RC_SHADER_BINDING_TYPE_COMPARISON_SAMPLER:
+            return rc_gl_sampler_binding(layout, r);
+        default:
+            RC_UNREACHABLE();
+    }
 }
 
 
@@ -675,9 +958,9 @@ rc_gfx_bind_group rc_gfx_bind_group_make(const rc_gfx_bind_group_desc *desc)
     // An entry for each binding in the layout, and no more
     RC_ASSERT(rc_gl_bind_group_entry_count(desc) == count);
     for (uint32_t i = 0; i < count; i++) {
-        uint32_t entry = rc_gl_entry_for(desc, layout.entries[i].binding);
+        uint32_t entry = rc_gl_entry_for(desc, count, layout.entries[i].binding);
 
-        group.bindings[i] = rc_gl_binding_of(layout.entries[i], desc->entries[entry].resource);
+        group.bindings[i] = rc_gl_binding_of(layout.entries[i], &desc->entries[entry].resource);
     }
 
     return rc_genpool_gl_bind_group_add(&b->bind_groups, group, &b->arena);

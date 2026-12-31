@@ -184,7 +184,7 @@ void rc_gl_convert(GLuint source, rc_vec2i size, rc_gl_conversion conversion)
 static rc_gl_conversion rc_gl_window_conversion(const rc_gl_surface *s, const rc_gl_texture *t)
 {
     return (rc_gl_conversion) {
-        .srgb_source = t->storage.current == RC_GL_ENCODING_SRGB,
+        .srgb_source = rc_gl_holder_of(t) == RC_GL_ENCODING_SRGB,
         .color_space = s->color_space,
         .target_p3 = s->window_p3,
         .premultiplied = s->alpha_mode == RC_GFX_ALPHA_MODE_PREMULTIPLIED,
@@ -243,7 +243,7 @@ static void rc_gl_discard(GLuint source)
 // contents go.
 static void rc_gl_show_in_window(const rc_gl_surface *s, const rc_gl_texture *t)
 {
-    GLuint source = t->storage.names[t->storage.current];
+    GLuint source = t->storage.names[rc_gl_holder_of(t)];
     rc_gl_conversion conversion = rc_gl_window_conversion(s, t);
 
     if (rc_gl_needs_drawing(conversion, t->format)) {
@@ -272,14 +272,16 @@ bool rc_gfx_present(void)
 
     rc_gl_texture t = rc_genpool_gl_texture_get(&b->textures, s->current);
 
-    // Never drawn to (or discarded), the texture is all zeros, transparent black, so the window can
-    // be cleared to that instead, opaque if the surface is
-    if (t.defined) {
+    // With nothing in it (or that discarded), the texture is all zeros, transparent black, so the
+    // window can be cleared to that instead, opaque if the surface is
+    if (t.holders != 0) {
         rc_gl_show_in_window(s, &t);
     }
     else {
+        rc_gfx_color clear = {.a = s->alpha_mode == RC_GFX_ALPHA_MODE_OPAQUE ? 1.0f : 0.0f};
+
         rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_the_backend.window_framebuffer);
-        rc_gl_clear_color((rc_gfx_color) {.a = s->alpha_mode == RC_GFX_ALPHA_MODE_OPAQUE ? 1.0f : 0.0f});
+        rc_gl_clear_color(clear, RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM);
     }
 
     // What stands in for a window (gfx/headless.h) is only read back

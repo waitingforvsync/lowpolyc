@@ -20,8 +20,8 @@
 bool rc_gfx_init_headless(rc_vec2i size);
 
 // What the surface's texture holds this frame, as WebGPU lays it out (rows from the top) and as its
-// bytes are (an sRGB view's encoded): RGBA8, in arena. All zeros if nothing has been drawn to it.
-// Its format must be an 8-bit one. Call after the frame's submits, before present.
+// bytes are (an sRGB view's encoded): RGBA8, in arena. All zeros if nothing is in it. Its format
+// must be an 8-bit one. Call after the frame's submits, before present.
 rc_image rc_gfx_read_surface(rc_arena *arena);
 
 // What the last present showed in the window: RGBA8, rows from the top, in arena.

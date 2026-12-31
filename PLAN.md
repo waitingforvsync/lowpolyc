@@ -632,20 +632,20 @@ On GL:
 
 - **ES 3.0 and WebGL2 have no views of another format**, so a texture with a
   twin has a GL texture for each encoding (`rc_gl_storage`), each made the
-  first time a render pass draws through a view of it, so one never drawn
-  through costs nothing (the editor's surface has only its sRGB one). The
-  contents are in the one drawn to last, and a pass that loads through a view
-  of the other copies them across first with a conversion draw
+  first time it is needed, so one never used costs nothing (the editor's
+  surface has only its sRGB one). Drawing leaves the contents in one, and a
+  pass that loads or samples through a view of the other copies them across
+  first with a conversion draw
   (`gfx/gl/present.c`): a triangle covering the target, whose fragment shader
   fetches each texel and encodes (sRGB to plain) or decodes (plain to sRGB,
   which encodes as it writes). Every byte survives both ways: all 256 values
   in every channel, on Mesa natively, and in Chrome on the GPU (ANGLE over GL)
   and SwiftShader. An app that only ever draws through one view never copies.
-  Only the first mip is copied, as only it can be drawn to so far; step 7
-  copies every mip, and makes sampling read through the view's encoding.
+  Sampling reads through the view's encoding in the same way. Only the first
+  mip is copied, as textures have only one so far; step 7d copies every mip.
 - **BGRA is held as RGBA**, as neither can draw to BGRA. Only
-  `write_texture` (step 7), and later copies between textures and buffers, see
-  the order of the bytes, and will swap it.
+  `write_texture`, which swaps them, and later copies between textures and
+  buffers, see the order of the bytes.
 - **`RGBA16_FLOAT`** needs `EXT_color_buffer_float` or
   `EXT_color_buffer_half_float` to be drawn to, enabled at `rc_gfx_init` on
   wasm; WebGPU can always draw to it, so without one, making such a texture or
@@ -754,7 +754,8 @@ notice.
 
 ### Testing
 
-- **Pixel tests** (`test/test_gfx.c`), drawing on a device with no window
+- **Pixel tests** (`test/test_gfx.c`, and `test/test_gfx_texture.c` for
+  textures and samplers), drawing on a device with no window
   through a private hook (`src/gfx/headless.h`): `rc_gfx_init_headless`
   makes it, natively on EGL's surfaceless platform (whichever vendor's EGL
   has it: Mesa's, NVIDIA's) and on wasm on the page's WebGL2 context; present
@@ -864,19 +865,25 @@ On GL:
   set when it is bound.
 - **A view's format** picks the GL texture of its encoding, as render passes
   do, so sampling through the twin copies the contents across first if they
-  are in the other: every mip and layer now, not just the first.
-- **`write_texture`** is `glTexSubImage`, with `GL_UNPACK_ROW_LENGTH` for the
-  stride and `GL_UNPACK_IMAGE_HEIGHT` for layers, and `GL_UNPACK_ALIGNMENT` 1.
-  Rows are packed together in scratch first if the stride isn't a whole number
-  of texels, if the data isn't aligned for the typed array WebGL wants, or for
-  BGRA, to swap its bytes.
+  are in the other: from 7d, every mip and layer.
+- **`write_texture`** is `glTexSubImage`, always of rows with no gaps between
+  them (`GL_UNPACK_ALIGNMENT` 1). If the caller's have gaps, or are BGRA, whose
+  bytes must be swapped, they are packed in scratch first, about 64 KB at a
+  time. That is simpler than `GL_UNPACK_ROW_LENGTH`, which only takes strides
+  of whole texels, and copies just what is written. `gl.js` copies data that
+  isn't aligned for the typed array WebGL wants.
 - **Zeros**: a texture is cleared to zeros before the first use that could show
   what is undefined: sampling it, loading it, or drawing or writing to only
   part of it. What is defined is tracked for each mip and layer once 7d can
-  draw to one. A format that can't be drawn to is cleared by writing zeros.
+  draw to one. A render pass clears; anything else writes zeros, which works
+  for every format, those that can't be drawn to included.
+- **Reading through both encodings** in one pass is allowed, so a texture knows
+  which of its two GL textures hold its contents, one or both. Copying them
+  across takes a draw, so textures a pass binds are made ready before it
+  begins.
 - **A table of formats** gives each one's GL formats, size, how it is sampled,
-  and whether it can be drawn to, blended and filtered, replacing the switches
-  on formats there are now. Drawing to any float format needs
+  and whether it can be drawn to, filtered and written, and once 7c is built,
+  blended. Drawing to any float format needs
   `EXT_color_buffer_float`, or for 16-bit ones, `EXT_color_buffer_half_float`.
   Integer targets are cleared with `glClearBufferiv` and `uiv`, the clear
   value clamped to the format's range before it is converted, as a float can
@@ -890,15 +897,17 @@ On GL:
 
 Steps, each followed by an adversarial review:
 
-- **7a. The header and the sample**, reviewed together before anything is
+- **7a. The header and the sample** (done), reviewed together before anything is
   built behind them.
-- **7b. `texturedCube`.** The table of formats, 2D textures, `write_texture`,
-  samplers, and binding textures, the surface's too. Natively, then wasm, with pixel tests of
-  orientation, filtering, address modes, strides, sRGB and each format.
+- **7b. `texturedCube`** (done). The table of formats, 2D textures, `write_texture`,
+  samplers, and binding textures, the surface's too. Natively, then wasm, with
+  pixel tests of orientation, filtering, address modes, strides, sRGB and each
+  format. The asserts are untested, as `test.h` has no way to expect one.
 - **7c. Blending and write masks**, with pixel tests of every factor and
   operation, and of blending in linear through an sRGB view.
 - **7d. Mips, arrays, cubes and 3D textures**: written, drawn to and sampled,
-  and the copies between twins for all of them.
+  and the copies between twins for all of them. Samplers' LOD clamps and mipmap
+  filters show nothing until there are mips, so they are tested here.
 
 Not yet: stencil, multisampling and its resolves, compressed formats, copies
 between textures and buffers, and storage textures.

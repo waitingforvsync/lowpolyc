@@ -46,6 +46,7 @@ endfunction()
 
 rc_add_example(hello_triangle "Hello triangle" SHADERS triangle.vert.wgsl red.frag.wgsl)
 rc_add_example(rotating_cube "Rotating cube" SHADERS ../shaders/basic.vert.wgsl vertexPositionColor.frag.wgsl)
+rc_add_example(textured_cube "Textured cube" SHADERS ../shaders/basic.vert.wgsl sampleTextureMixColor.frag.wgsl)
 
 # The script every page loads, and richc's scripts, which it imports from richc/
 if(RICHC_WASM)

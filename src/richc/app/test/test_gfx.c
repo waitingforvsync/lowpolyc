@@ -9,16 +9,13 @@
 // to 1 is column 0 to SIZE, and y from 1 to -1 is row 0 to SIZE. Colours are chosen so that what
 // is expected lies well clear of a rounding tie (0.2, 0.4 and 0.8 are 51, 102 and 204 exactly).
 
+#include "gfx_test.h"
+
 #include "gfx/headless.h"
 #include "gfx/present.h"
 #include "richc/gfx/gfx.h"
 #include "richc/test.h"
 #include "shaders/solid.wgsl.h"
-
-// The window's size, and the surface's
-enum {
-    SIZE = 64
-};
 
 // The triangles of the vertex buffer, as first vertices: three each, x, y and z
 enum {
@@ -49,11 +46,6 @@ static const float offsets[] = {0.0f, 0.0f, -0.5f, 0.0f, 0.5f, 0.0f};
 #define COLOUR_STRIDE 256u
 
 static const rc_gfx_color colours[] = {{1.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f, 1.0f}};
-
-// Pixels as bytes, as images hold them
-static const rc_vec4f black = {0.0f, 0.0f, 0.0f, 255.0f};
-static const rc_vec4f red = {255.0f, 0.0f, 0.0f, 255.0f};
-static const rc_vec4f blue = {0.0f, 0.0f, 255.0f, 255.0f};
 
 // The pipeline that draws in one colour, its buffers and its bind groups.
 typedef struct solid {
@@ -187,11 +179,11 @@ static rc_gfx_texture_view surface_view(uint8_t format)
 
 // ---- drawing ----
 
-// Start a pass drawing to view, which it first clears to clear.
-static rc_gfx_render_pass begin_clearing(rc_gfx_command_encoder encoder, rc_gfx_texture_view view, rc_gfx_color clear)
+// Start a pass drawing to view, which it first clears to colour.
+static rc_gfx_render_pass begin_clearing(rc_gfx_command_encoder encoder, rc_gfx_texture_view view, rc_gfx_color colour)
 {
     return rc_gfx_command_encoder_begin_render_pass(encoder, &(rc_gfx_render_pass_desc) {
-        .color_attachments = {{.view = view, .clear_value = clear, .load_op = RC_GFX_LOAD_OP_CLEAR}}
+        .color_attachments = {{.view = view, .clear_value = colour, .load_op = RC_GFX_LOAD_OP_CLEAR}}
     });
 }
 
@@ -209,19 +201,12 @@ static void draw(rc_gfx_render_pass pass, const solid *s, uint32_t first, uint32
 }
 
 
-// Finish encoder and submit what it recorded.
-static void submit(rc_gfx_command_encoder encoder)
-{
-    rc_gfx_queue_submit(rc_gfx_command_encoder_finish(encoder));
-}
-
-
-// Clear this frame's surface texture, through a view of view_format (0: its own), to clear.
-static void clear_surface(uint8_t view_format, rc_gfx_color clear)
+// Clear this frame's surface texture, through a view of view_format (0: its own), to colour.
+static void clear_surface(uint8_t view_format, rc_gfx_color colour)
 {
     rc_gfx_command_encoder encoder = rc_gfx_command_encoder_make();
 
-    rc_gfx_render_pass_end(begin_clearing(encoder, surface_view(view_format), clear));
+    rc_gfx_render_pass_end(begin_clearing(encoder, surface_view(view_format), colour));
     submit(encoder);
 }
 
@@ -253,30 +238,6 @@ static void load_surface(uint8_t view_format, uint8_t store_op)
 
 
 // ---- reading ----
-
-// The pixel at (x, y) of image, as its bytes.
-static rc_vec4f pixel(rc_image image, int32_t x, int32_t y)
-{
-    uint32_t colour = rc_image_get(image, rc_vec2i_make(x, y));
-
-    return rc_vec4f_make((float)(colour & 255u), (float)(colour >> 8 & 255u), (float)(colour >> 16 & 255u), (float)(colour >> 24));
-}
-
-
-// actual, with each component within one of expected's taken as equal to it, so a check against
-// expected allows renderers' rounding and shows actual when that isn't all.
-static rc_vec4f within_one(rc_vec4f actual, rc_vec4f expected)
-{
-    float a[4] = {actual.x, actual.y, actual.z, actual.w};
-    float e[4] = {expected.x, expected.y, expected.z, expected.w};
-
-    for (uint32_t i = 0; i < 4; i++) {
-        a[i] = rc_abs_f32(a[i] - e[i]) <= 1.0f ? e[i] : a[i];
-    }
-
-    return rc_vec4f_make(a[0], a[1], a[2], a[3]);
-}
-
 
 // Check that image shows the upright triangle in red over black, the right way up: wide near its
 // base, narrow near its apex. Upside down, the two would swap.
@@ -598,11 +559,11 @@ RC_TEST_STEP(gfx, an_undrawn_surface_shows_transparent_black, fix)
 }
 
 
-// Clear a surface in color_space to clear, and return what present shows of it.
-static rc_vec4f shown_in(uint8_t color_space, rc_gfx_color clear, rc_arena *arena)
+// Clear a surface in color_space to colour, and return what present shows of it.
+static rc_vec4f shown_in(uint8_t color_space, rc_gfx_color colour, rc_arena *arena)
 {
     rc_gfx_surface_configure(&(rc_gfx_surface_desc) {.format = rc_gfx_surface_preferred_format(), .color_space = color_space});
-    clear_surface(0, clear);
+    clear_surface(0, colour);
     return presented_centre(arena);
 }
 
@@ -633,12 +594,12 @@ RC_TEST_STEP(gfx, premultiplied_colours_are_converted_unmultiplied, fix)
 RC_TEST_STEP(gfx, display_p3_values_are_converted_to_srgb, fix)
 {
     // The cleared bytes 51, 102, 204, worked out apart: 26.5, 103.5, 211.1 and 109.7, 171.2, 236.6
-    rc_gfx_color clear = {0.2f, 0.4f, 0.8f, 1.0f};
-    rc_vec4f p3 = shown_in(RC_GFX_COLOR_SPACE_DISPLAY_P3, clear, &fix->arena);
-    rc_vec4f p3_linear = shown_in(RC_GFX_COLOR_SPACE_DISPLAY_P3_LINEAR, clear, &fix->arena);
+    rc_gfx_color colour = {0.2f, 0.4f, 0.8f, 1.0f};
+    rc_vec4f p3 = shown_in(RC_GFX_COLOR_SPACE_DISPLAY_P3, colour, &fix->arena);
+    rc_vec4f p3_linear = shown_in(RC_GFX_COLOR_SPACE_DISPLAY_P3_LINEAR, colour, &fix->arena);
 
-    RC_CHECK(within_one(p3, rc_vec4f_make(27.0f, 104.0f, 211.0f, 255.0f)), ==, rc_vec4f_make(27.0f, 104.0f, 211.0f, 255.0f));
-    RC_CHECK(within_one(p3_linear, rc_vec4f_make(110.0f, 171.0f, 237.0f, 255.0f)), ==, rc_vec4f_make(110.0f, 171.0f, 237.0f, 255.0f));
+    check_close(p3, rc_vec4f_make(27.0f, 104.0f, 211.0f, 255.0f));
+    check_close(p3_linear, rc_vec4f_make(110.0f, 171.0f, 237.0f, 255.0f));
 }
 
 

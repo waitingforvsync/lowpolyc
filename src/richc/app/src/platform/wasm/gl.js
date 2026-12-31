@@ -12,6 +12,34 @@ const GL_COMPILE_STATUS = 0x8B81;
 const GL_LINK_STATUS = 0x8B82;
 const GL_INFO_LOG_LENGTH = 0x8B84;
 
+// What texels of each GL type lie in memory as, and for the packed types, that a whole texel is one
+// element. WebGL insists on the type's own typed array.
+const texelTypes = new Map([
+    [0x1400, { array: Int8Array }],                      // GL_BYTE
+    [0x1401, { array: Uint8Array }],                     // GL_UNSIGNED_BYTE
+    [0x1402, { array: Int16Array }],                     // GL_SHORT
+    [0x1403, { array: Uint16Array }],                    // GL_UNSIGNED_SHORT
+    [0x1404, { array: Int32Array }],                     // GL_INT
+    [0x1405, { array: Uint32Array }],                    // GL_UNSIGNED_INT
+    [0x1406, { array: Float32Array }],                   // GL_FLOAT
+    [0x140B, { array: Uint16Array }],                    // GL_HALF_FLOAT
+    [0x8368, { array: Uint32Array, packed: true }],      // GL_UNSIGNED_INT_2_10_10_10_REV
+    [0x8C3B, { array: Uint32Array, packed: true }],      // GL_UNSIGNED_INT_10F_11F_11F_REV
+    [0x8C3E, { array: Uint32Array, packed: true }],      // GL_UNSIGNED_INT_5_9_9_9_REV
+]);
+
+// How many channels texels of each GL format have.
+const formatChannels = new Map([
+    [0x1902, 1],  // GL_DEPTH_COMPONENT
+    [0x1903, 1],  // GL_RED
+    [0x1907, 3],  // GL_RGB
+    [0x1908, 4],  // GL_RGBA
+    [0x8227, 2],  // GL_RG
+    [0x8228, 2],  // GL_RG_INTEGER
+    [0x8D94, 1],  // GL_RED_INTEGER
+    [0x8D99, 4],  // GL_RGBA_INTEGER
+]);
+
 // Make the context on canvas. Call bind with the instance before the module runs.
 export function createGl(canvas) {
     // WebGPU's canvas has no depth or stencil buffer and is not multisampled, so neither is ours.
@@ -31,6 +59,11 @@ export function createGl(canvas) {
     // WebGL objects by name, and the names freed for reuse. Name 0 is never handed out.
     const objects = [null];
     const freeNames = [];
+
+    // The uniform locations looked up in each program, by the numbers they were given, and the
+    // program in use, whose they are when one is set.
+    const uniformLocations = new WeakMap();
+    let usedProgram = null;
 
     // A name for object, the next free one.
     function nameOf(object) {
@@ -104,6 +137,35 @@ export function createGl(canvas) {
         return memory.buffer instanceof ArrayBuffer ? bytes : bytes.slice();
     }
 
+    // The texels at pointer, width by height of them with no gaps between rows, as the typed array
+    // WebGL wants for GL's format and type. Copied where that array can't be a view of our memory:
+    // if it is shared, or pointer isn't aligned for it.
+    function texelsAt(pointer, width, height, format, type) {
+        const { array, packed } = texelTypes.get(type);
+        const count = width * height * (packed ? 1 : formatChannels.get(format));
+        const start = pointer >>> 0;
+
+        if (memory.buffer instanceof ArrayBuffer && start % array.BYTES_PER_ELEMENT === 0) {
+            return new array(memory.buffer, start, count);
+        }
+
+        return new array(new Uint8Array(memory.buffer, start, count * array.BYTES_PER_ELEMENT).slice().buffer);
+    }
+
+    // The number of the uniform called name in program, for glUniform1i, or -1 if it has none.
+    function uniformLocation(program, name) {
+        const location = gl.getUniformLocation(program, name);
+
+        if (location === null) {
+            return -1;
+        }
+
+        const locations = uniformLocations.get(program) ?? [];
+
+        uniformLocations.set(program, locations);
+        return locations.push(location) - 1;
+    }
+
     // The UTF-8 text at pointer, up to the 0 that ends it.
     function cstringAt(pointer) {
         const bytes = new Uint8Array(memory.buffer, pointer >>> 0);
@@ -147,6 +209,7 @@ export function createGl(canvas) {
             gl.bindBufferRange(target, index, objectOf(buffer), offset, size);
         },
         glBindFramebuffer: (target, framebuffer) => gl.bindFramebuffer(target, objectOf(framebuffer)),
+        glBindSampler: (unit, sampler) => gl.bindSampler(unit, objectOf(sampler)),
         glBindTexture: (target, texture) => gl.bindTexture(target, objectOf(texture)),
         glBindVertexArray: (array) => gl.bindVertexArray(objectOf(array)),
         glBlitFramebuffer: (srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter) => {
@@ -166,6 +229,12 @@ export function createGl(canvas) {
             // Copies, as WebGL may refuse a view of shared memory
             gl.clearBufferfv(buffer, drawbuffer, new Float32Array(memory.buffer, value >>> 0, 4).slice());
         },
+        glClearBufferiv: (buffer, drawbuffer, value) => {
+            gl.clearBufferiv(buffer, drawbuffer, new Int32Array(memory.buffer, value >>> 0, 4).slice());
+        },
+        glClearBufferuiv: (buffer, drawbuffer, value) => {
+            gl.clearBufferuiv(buffer, drawbuffer, new Uint32Array(memory.buffer, value >>> 0, 4).slice());
+        },
         glColorMask: (red, green, blue, alpha) => {
             gl.colorMask(red !== 0, green !== 0, blue !== 0, alpha !== 0);
         },
@@ -178,6 +247,7 @@ export function createGl(canvas) {
             deleteAll(count, framebuffers, (framebuffer) => gl.deleteFramebuffer(framebuffer));
         },
         glDeleteProgram: (program) => gl.deleteProgram(freeName(program)),
+        glDeleteSamplers: (count, samplers) => deleteAll(count, samplers, (sampler) => gl.deleteSampler(sampler)),
         glDeleteShader: (shader) => gl.deleteShader(freeName(shader)),
         glDeleteTextures: (count, textures) => deleteAll(count, textures, (texture) => gl.deleteTexture(texture)),
         glDeleteVertexArrays: (count, arrays) => deleteAll(count, arrays, (array) => gl.deleteVertexArray(array)),
@@ -196,6 +266,7 @@ export function createGl(canvas) {
         glFrontFace: (mode) => gl.frontFace(mode),
         glGenBuffers: (count, buffers) => generate(count, buffers, () => gl.createBuffer()),
         glGenFramebuffers: (count, framebuffers) => generate(count, framebuffers, () => gl.createFramebuffer()),
+        glGenSamplers: (count, samplers) => generate(count, samplers, () => gl.createSampler()),
         glGenTextures: (count, textures) => generate(count, textures, () => gl.createTexture()),
         glGenVertexArrays: (count, arrays) => generate(count, arrays, () => gl.createVertexArray()),
         glGetError: () => gl.getError(),
@@ -221,10 +292,12 @@ export function createGl(canvas) {
                 logLength(gl.getShaderInfoLog(s)));
         },
         glGetUniformBlockIndex: (program, name) => gl.getUniformBlockIndex(objectOf(program), cstringAt(name)),
+        glGetUniformLocation: (program, name) => uniformLocation(objectOf(program), cstringAt(name)),
         glInvalidateFramebuffer: (target, count, attachments) => {
             gl.invalidateFramebuffer(target, Array.from(new Uint32Array(memory.buffer, attachments >>> 0, count >>> 0)));
         },
         glLinkProgram: (program) => gl.linkProgram(objectOf(program)),
+        glPixelStorei: (pname, param) => gl.pixelStorei(pname, param),
         glReadPixels: (x, y, width, height, format, type, pixels) => {
             // Read into a buffer of its own, as WebGL may refuse a view of shared memory. Only RGBA
             // bytes are read, 4 a pixel.
@@ -233,6 +306,8 @@ export function createGl(canvas) {
             gl.readPixels(x, y, width, height, format, type, bytes);
             new Uint8Array(memory.buffer, pixels >>> 0, bytes.length).set(bytes);
         },
+        glSamplerParameterf: (sampler, pname, param) => gl.samplerParameterf(objectOf(sampler), pname, param),
+        glSamplerParameteri: (sampler, pname, param) => gl.samplerParameteri(objectOf(sampler), pname, param),
         glShaderSource: (shader, count, strings, lengths) => {
             // Every caller passes lengths, as our strings have no terminator
             console.assert(lengths !== 0, 'glShaderSource: no lengths');
@@ -246,13 +321,27 @@ export function createGl(canvas) {
             }
             gl.shaderSource(objectOf(shader), source);
         },
+        glTexParameteri: (target, pname, param) => gl.texParameteri(target, pname, param),
         glTexStorage2D: (target, levels, internalFormat, width, height) => {
             gl.texStorage2D(target, levels, internalFormat, width, height);
+        },
+        glTexSubImage2D: (target, level, x, y, width, height, format, type, pixels) => {
+            // Rows have no gaps, as the backend sets GL_UNPACK_ALIGNMENT to 1
+            gl.texSubImage2D(target, level, x, y, width, height, format, type, texelsAt(pixels, width, height, format, type));
+        },
+        glUniform1i: (location, value) => {
+            // As in GL, setting -1, a uniform the program doesn't have, does nothing
+            if (location !== -1) {
+                gl.uniform1i(uniformLocations.get(usedProgram)[location], value);
+            }
         },
         glUniformBlockBinding: (program, blockIndex, blockBinding) => {
             gl.uniformBlockBinding(objectOf(program), blockIndex, blockBinding);
         },
-        glUseProgram: (program) => gl.useProgram(objectOf(program)),
+        glUseProgram: (program) => {
+            usedProgram = objectOf(program);
+            gl.useProgram(usedProgram);
+        },
         glVertexAttribDivisor: (index, divisor) => gl.vertexAttribDivisor(index, divisor),
         glVertexAttribPointer: (index, size, type, normalized, stride, pointer) => {
             gl.vertexAttribPointer(index, size, type, normalized !== 0, stride, pointer);

@@ -28,6 +28,7 @@
 // have the limits of WebGPU's compatibility mode, which gfx keeps to on every backend, so that a
 // program that runs on one runs on all:
 //
+//   - a texture is at most 4096 texels wide and high (the surface's can be more, if the window is);
 //   - a bind group's views of a texture have the one dimension given when it was made, never
 //     CUBE_ARRAY, and show all its layers;
 //   - one draw's views of the same texture show the same mips;
