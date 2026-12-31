@@ -7,7 +7,7 @@
 // that turns the cube is what update has been given since it started, rather than Date.now(), so
 // it starts from the same angle every time. See ../LICENSE.webgpu-samples.txt.
 
-#include "cube.h"
+#include "meshes/cube.h"
 
 #include "richc/app/app.h"
 #include "richc/gfx/gfx.h"

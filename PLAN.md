@@ -496,9 +496,10 @@ them (step 6a). What they show:
 - **Zero is WebGPU's default** where it has one: no depth stencil, no
   culling. A field whose WebGPU default is not zero takes zero to mean that
   default too (a write mask of 0 writes everything, a `lod_max_clamp` of 0 is
-  32), and says how to get the effect of WebGPU's zero another way (no colour
-  target, a view with one mip). Where it has none, the field is required and a zero enum asserts;
-  load and store ops are the exception, defaulting to clear and store.
+  32), and says how to get the effect of WebGPU's zero another way
+  (`RC_GFX_COLOR_WRITE_NOTHING`, a view with one mip). Where it has none, the
+  field is required and a zero enum asserts; load and store ops are the
+  exception, defaulting to clear and store.
 - **Layouts are always `'auto'`** for now, so there is no `.layout` field; a bind
   group made against `rc_gfx_render_pipeline_bind_group_layout` is used only
   with that pipeline, as WebGPU requires (asserted at draw).
@@ -520,15 +521,15 @@ them (step 6a). What they show:
 - **`rc_app_quit(1)` after a failed `rc_gfx_init()`** stands in for
   `quitIfWebGPUNotAvailable`.
 - **Release destroys at once**, as WebGPU's `destroy` does, not dropping a
-  reference as `webgpu.h`'s release does. What is made from an object keeps
-  what it needs, so a shader module may be released once its pipeline exists,
-  and bind groups outlive the pipeline whose layout they were made against.
-  A command buffer keeps nothing: release only after the last submit that uses
-  the object, which the handle check at replay asserts.
+  reference as `webgpu.h`'s release does. A shader module may be released once
+  its pipeline exists, and bind groups outlive the pipeline whose layout they
+  were made against. But a bind group doesn't keep what it binds, nor a command
+  buffer anything: release only after the last submit that uses the object,
+  which the handle check at replay asserts.
 - **WebGPU's validation errors are asserts.**
 - Not yet: `mapAsync` and reading back.
 - Step 6 makes textures only as render attachments (the depth texture);
-  step 7 adds sampling and `write_texture`.
+  [step 7](#textures-samplers-and-blending-text-step-7) adds the rest.
 
 ### Depth
 
@@ -582,9 +583,9 @@ The WebGPU spec is the baseline, so gfx has what it has with respect to colour
 space, and zero means its defaults:
 
 - **Formats**: `RGBA8_UNORM`, `BGRA8_UNORM`, their sRGB twins
-  (`RGBA8_UNORM_SRGB`, `BGRA8_UNORM_SRGB`), and `RGBA16_FLOAT`, beside
-  `DEPTH24_PLUS`. The BC, ETC2 and ASTC sRGB formats come with their
-  compression features, after step 7.
+  (`RGBA8_UNORM_SRGB`, `BGRA8_UNORM_SRGB`), and `RGBA16_FLOAT` are those that
+  colour space touches. Step 7 adds the other formats. The BC, ETC2 and ASTC
+  sRGB formats come with their compression features, after step 7.
 - **View formats**: a texture (or the surface) may list its format's twin in
   `view_formats`, and a view may then have either format (`format` in the view
   desc, 0 for the texture's). Render passes and pipelines match on the view's
@@ -642,8 +643,9 @@ On GL:
   and SwiftShader. An app that only ever draws through one view never copies.
   Only the first mip is copied, as only it can be drawn to so far; step 7
   copies every mip, and makes sampling read through the view's encoding.
-- **BGRA is held as RGBA**, as neither can draw to BGRA. Only copies between
-  textures and buffers (step 7) see the order of the bytes, and will swap it.
+- **BGRA is held as RGBA**, as neither can draw to BGRA. Only
+  `write_texture` (step 7), and later copies between textures and buffers, see
+  the order of the bytes, and will swap it.
 - **`RGBA16_FLOAT`** needs `EXT_color_buffer_float` or
   `EXT_color_buffer_half_float` to be drawn to, enabled at `rc_gfx_init` on
   wasm; WebGPU can always draw to it, so without one, making such a texture or
@@ -679,11 +681,11 @@ On GL:
 ### The GL backend
 
 - **Pipelines** link the two entry points' GLSL ES programs into one GL
-  program, matching stage values by their `rc_var_N` names. Each slot gets a
-  uniform buffer binding point (`glUniformBlockBinding`) or a texture unit
-  (`glUniform1i`). An `'auto'` layout comes from the bindings the entry points
+  program, matching stage values by their `rc_var_N` names. Each block gets a
+  uniform buffer binding point (`glUniformBlockBinding`); textures are bound
+  otherwise ([step 7](#textures-samplers-and-blending-text-step-7)). An `'auto'` layout comes from the bindings the entry points
   use, and bind groups made against it know their binding points, so
-  `set_bind_group` is `glBindBufferRange` calls. Binding points come from the
+  `set_bind_group` is `glBindBufferRange` calls. The points come from the
   layout, not the program (group g's at a fixed base for g, then in binding
   order), so explicit layouts shared between pipelines, which text drawing
   (step 8) will want for its atlas, fit without changing the scheme. The base
@@ -724,7 +726,7 @@ On GL:
   and takes GL's own parameters, decoding pointers into the module's memory.
   `gl.h` grows to match.
 - **Left from 6c's review**, to settle when they matter:
-  - Every recorded command is as big as a render pass's descriptor (312
+  - Every recorded command is as big as a render pass's descriptor (452
     bytes), so a draw costs that much. Before text drawing (step 8) issues
     many draws, keep the descriptors in an array beside the commands.
   - A render pass's handle is its encoder's, so an ended pass's handle works
@@ -741,9 +743,10 @@ On GL:
 ### Examples
 
 `src/richc/app/examples/`, one directory per sample (`hello_triangle`,
-`rotating_cube`, later `textured_cube`), each a native program and a page on
+`rotating_cube`, `textured_cube`), each a native program and a page on
 the GitHub Pages site, at `examples/<name>/`. Each ends with `RC_MAIN(run)`
 (`app.h`), which defines `main` natively and the `start` export on wasm.
+The mesh and shader that samples share are in `meshes/` and `shaders/`.
 `rc_add_example` in the examples' CMakeLists.txt builds one, and on wasm its
 page from `web/index.html.in` and the shared `web/example.js`. `RICHC_BUILD_EXAMPLES` turns them off. The shaders
 and cube data come from the WebGPU samples, so they keep its BSD-3-Clause
@@ -804,8 +807,101 @@ Each followed by an adversarial review.
   whether a shader reads `instance_index`, which packages don't record.)
 - **6e. The tests above** (done).
 
-Step 7 then brings textures, samplers, `write_texture` and blending, proven
-with `texturedCube`.
+### Textures, samplers and blending (text step 7)
+
+`gfx.h` gains `rc_gfx_sampler`, `rc_gfx_queue_write_texture`, blending and
+write masks for colour targets with `rc_gfx_render_pass_set_blend_constant`,
+and textures of every WebGPU dimension and every format that has no stencil
+and needs no optional feature. (1D is there for the backends to come: GL ES
+can't read a 1D texture, and nothing can draw to one, so it asserts.) `textured_cube` is WebGPU's `texturedCube` in C,
+with an image it makes itself until PNG loading exists.
+
+- **WebGPU's compatibility mode is the measure of what GL ES can't do.** It
+  exists for ES 3.1 class hardware, so what it forbids, gfx asserts, on every
+  backend, and nothing else if we can help it. `gfx.h` lists them:
+  - a texture is bound as one view dimension, chosen when it is made
+    (`texture_binding_view_dimension`), and never as a cube array;
+  - a bind group's view shows every array layer, though it may leave out mips;
+  - one draw's views of the same texture show the same mips;
+  - colour targets share one blend state and write mask;
+  - a stage uses at most 16 pairs of texture and sampler.
+
+  Where compatibility mode is stricter than we need, we keep WebGPU's core
+  behaviour: views may have the sRGB twin's format, and `textureLoad` may read
+  depth. What WGSL has and ES 3.0 lacks, the translator refuses already: 1D,
+  multisampled and cube array textures.
+- **`'auto'` layouts decide what may be sampled.** Every plain sampler in one is
+  a filtering sampler, so a texture used with it must have a filterable
+  format, even if its filters are nearest. GL would let 32-bit floats and
+  depth through, and WebGPU wouldn't, so making the bind group asserts.
+- **Colours are four floats**, where WebGPU's are doubles. The one loss is
+  clearing a 32-bit integer target to more than 2^24, which isn't worth
+  doubles everywhere else.
+- **A binding is one resource**: `.resource = {.sampler = s}`,
+  `{.texture_view = v}` or `{.buffer = b}`, exactly one set (asserted). WebGPU
+  now takes a bare texture there too; ours is always a view.
+- **`write_texture` takes its two layout structs by value**, being small and
+  never kept. Rows run from the top, so an `rc_image` uploads with
+  `.bytes_per_row = image.stride`, sub-images included.
+- **A write mask of nothing** needs a value of its own
+  (`RC_GFX_COLOR_WRITE_NOTHING`), as zero means `ALL`.
+
+On GL:
+
+- **Texture units belong to the pipeline**, not to the bind group layout as
+  uniform buffers' binding points do. GLSL combines a texture with a sampler
+  in one unit, and which pairs there are is the shader's business, so each
+  combined sampler of the program gets a unit when it is linked, and a draw
+  binds each unit's texture and sampler from the groups set. ES 3.0 promises
+  16 units a stage and 32 in all. Explicit layouts, when they come, fit this
+  too, as nothing in a bind group names a unit.
+- **Samplers** are GL sampler objects. A texture read without one
+  (`textureLoad`) has `GL_NEAREST_MIPMAP_NEAREST` set on itself, so that every
+  mip can be fetched, and sampler 0 bound, so that it counts.
+  Anisotropy needs `EXT_texture_filter_anisotropic`; without it, it is 1, as
+  WebGPU allows.
+- **A view's mips** are the texture's `GL_TEXTURE_BASE_LEVEL` and `MAX_LEVEL`,
+  set when it is bound.
+- **A view's format** picks the GL texture of its encoding, as render passes
+  do, so sampling through the twin copies the contents across first if they
+  are in the other: every mip and layer now, not just the first.
+- **`write_texture`** is `glTexSubImage`, with `GL_UNPACK_ROW_LENGTH` for the
+  stride and `GL_UNPACK_IMAGE_HEIGHT` for layers, and `GL_UNPACK_ALIGNMENT` 1.
+  Rows are packed together in scratch first if the stride isn't a whole number
+  of texels, if the data isn't aligned for the typed array WebGL wants, or for
+  BGRA, to swap its bytes.
+- **Zeros**: a texture is cleared to zeros before the first use that could show
+  what is undefined: sampling it, loading it, or drawing or writing to only
+  part of it. What is defined is tracked for each mip and layer once 7d can
+  draw to one. A format that can't be drawn to is cleared by writing zeros.
+- **A table of formats** gives each one's GL formats, size, how it is sampled,
+  and whether it can be drawn to, blended and filtered, replacing the switches
+  on formats there are now. Drawing to any float format needs
+  `EXT_color_buffer_float`, or for 16-bit ones, `EXT_color_buffer_half_float`.
+  Integer targets are cleared with `glClearBufferiv` and `uiv`, the clear
+  value clamped to the format's range before it is converted, as a float can
+  round up past it.
+- **Drawing to what a pass reads** is an error in WebGPU, which looks at each
+  mip and layer, through every bind group set in the pass. So a pass asserts
+  only if a view bound takes in the mip it draws to: reading one mip while
+  drawing the next, as making mips does, is allowed, and by ES 3.0 too, where
+  `GL_TEXTURE_MAX_LEVEL` leaves the attached mip out. To check early in 7d:
+  that browsers' WebGL2 allows it as well.
+
+Steps, each followed by an adversarial review:
+
+- **7a. The header and the sample**, reviewed together before anything is
+  built behind them.
+- **7b. `texturedCube`.** The table of formats, 2D textures, `write_texture`,
+  samplers, and binding textures, the surface's too. Natively, then wasm, with pixel tests of
+  orientation, filtering, address modes, strides, sRGB and each format.
+- **7c. Blending and write masks**, with pixel tests of every factor and
+  operation, and of blending in linear through an sRGB view.
+- **7d. Mips, arrays, cubes and 3D textures**: written, drawn to and sampled,
+  and the copies between twins for all of them.
+
+Not yet: stencil, multisampling and its resolves, compressed formats, copies
+between textures and buffers, and storage textures.
 
 ## Shaders
 

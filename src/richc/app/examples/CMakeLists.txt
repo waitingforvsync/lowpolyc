@@ -20,10 +20,12 @@ if(RICHC_WASM)
 endif()
 
 # The example called name, titled title, from its directory's name.c, whose RC_MAIN is its entry
-# point, and the WGSL files after SHADERS.
+# point, and the WGSL files after SHADERS, given by their paths from its directory. What samples
+# share is in meshes/ and shaders/, as it is in WebGPU's.
 function(rc_add_example name title)
     cmake_parse_arguments(PARSE_ARGV 2 RC_EXAMPLE "" "" "SHADERS")
     add_executable(${name} ${name}/${name}.c)
+    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(${name} PRIVATE richc_app)
     list(TRANSFORM RC_EXAMPLE_SHADERS PREPEND ${name}/)
     rc_add_shaders(${name} ${RC_EXAMPLE_SHADERS})
@@ -43,7 +45,7 @@ function(rc_add_example name title)
 endfunction()
 
 rc_add_example(hello_triangle "Hello triangle" SHADERS triangle.vert.wgsl red.frag.wgsl)
-rc_add_example(rotating_cube "Rotating cube" SHADERS basic.vert.wgsl vertexPositionColor.frag.wgsl)
+rc_add_example(rotating_cube "Rotating cube" SHADERS ../shaders/basic.vert.wgsl vertexPositionColor.frag.wgsl)
 
 # The script every page loads, and richc's scripts, which it imports from richc/
 if(RICHC_WASM)
