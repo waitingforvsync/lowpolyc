@@ -85,9 +85,7 @@ void *rc_arena_alloc_aligned(rc_arena *a, uint32_t size, uint32_t align);
 bool rc_arena_free(rc_arena *a, void *ptr, uint32_t size);
 
 // Resize an allocation, in place when it is the last one (ptr NULL allocates). Growing bytes are
-// not zeroed; never NULL. ptr may be memory from elsewhere, such as a buffer on the stack, which
-// growing copies into the arena; but never part of a larger allocation in this same arena, which
-// growing in place would write over the rest of.
+// not zeroed; never NULL. ptr must be a whole allocation, not part of one or memory from elsewhere.
 void *rc_arena_realloc(rc_arena *a, void *ptr, uint32_t old_size, uint32_t new_size);
 
 // Like rc_arena_realloc, but zeroes any bytes added when growing.

@@ -355,7 +355,8 @@ core. Nothing outside the platform backends knows which target it is running on.
 - Every push to any branch runs `.github/workflows/ci.yml`, which builds core
   and shader and runs their tests on macOS (Apple Silicon), Windows with MSVC
   (debug and release) and clang-cl, Linux ARM64 with clang (release), Linux
-  x64 with gcc (release), and Linux x64 under ThreadSanitizer.
+  x64 with gcc (release), and Linux x64 under ThreadSanitizer and under
+  AddressSanitizer.
 - Dead-code stripping: gcc/clang native use `-ffunction-sections
   -fdata-sections` with `--gc-sections` (Linux) or `-dead_strip` (macOS);
   MSVC `/Gy /Gw` with `/OPT:REF`. wasm-ld strips unused functions by default.
@@ -450,12 +451,11 @@ core. Nothing outside the platform backends knows which target it is running on.
   Likewise where richc keeps a pointer to the user's memory after a call, as a
   pending task does to its context and links: the header says how long that
   memory must last.
-- **An array or string may start in a fixed buffer**, usually on the stack, and
-  move to the arena if it outgrows it: `{.data = buffer, .cap = RC_COUNT(buffer)}`.
-  So growing into an arena the memory did not come from is allowed, and nothing
-  asserts against it. Until it moves, it must not outlive the buffer. The buffer
-  must not be a field of something allocated in that same arena, as growing in
-  place could write over the fields after it, unchecked.
+- **The memory of an array or string always comes from its arena.** Never point
+  one at a fixed buffer, or at part of an allocation: its memory would borrow
+  from the buffer until it grew, and from the arena after. To start one from
+  fixed data, copy that in as it is made: `rc_array_<T>_from_view(view,
+  minimum_capacity, arena)`, or `rc_mstr_from_str`.
 - **Scratch is always passed by value, and only scratch is called
   `scratch`.** A function's scratch is its own: what it allocates there goes
   when it returns. A helper whose allocations must outlive it, in its caller's
@@ -540,6 +540,13 @@ the data, but the space it leaves stays allocated until the arena is reset.
   Share an `rc_arena_ts` only where allocations made on many threads must live
   together; every call on it takes its lock. For a run of allocations, or for
   code that takes an `rc_arena`, lock it once with `rc_arena_ts_lock`.
+- **AddressSanitizer knows about arenas.** Built with
+  `-DCMAKE_C_FLAGS="-fsanitize=address -O1"` and
+  `-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address`, a program stops where it uses
+  memory that was reset, restored, freed or released, or past the end of an
+  allocation, or through a pointer kept to an array that has since grown and
+  moved. What a by-value scratch arena left behind counts once its owner next
+  allocates.
 
 ## Naming
 

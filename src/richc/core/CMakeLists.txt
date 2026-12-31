@@ -64,6 +64,7 @@ add_library(richc STATIC
     src/thread/thread.c
     src/thread/tls.c
     src/zip/inflate.c
+    src/asan.h
     include/richc/arena.h
     include/richc/arena_ts.h
     include/richc/array.template.h

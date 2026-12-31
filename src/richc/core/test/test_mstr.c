@@ -59,21 +59,6 @@ RC_TEST_STEP(mstr, make_one_byte, fix)
 }
 
 
-RC_TEST_STEP(mstr, a_fixed_buffer_is_outgrown_into_the_arena, fix)
-{
-    char buffer[5] = {0};
-    rc_mstr s = {.data = buffer, .cap = sizeof(buffer)};
-
-    // It needs no arena until it is full
-    rc_mstr_append(&s, RC_STR("rich"), NULL);
-    RC_CHECK_TRUE(s.data == buffer);
-    rc_mstr_append_char(&s, 'c', &fix->a);
-    RC_CHECK_TRUE(s.data != buffer);
-    RC_CHECK(s.view, ==, RC_STR("richc"));
-    RC_CHECK_TRUE(is_terminated(&s));
-}
-
-
 RC_TEST_STEP(mstr, make_zero_cap, fix)
 {
     // Capacity 0 gives the invalid string, and allocates nothing

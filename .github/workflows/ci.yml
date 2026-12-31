@@ -1,9 +1,9 @@
 # Builds richc's core and shader libraries and runs their tests on every push: macOS on Apple
 # Silicon, Windows with MSVC and clang-cl, Linux ARM64 with clang, Linux x64 with gcc, and Linux
-# x64 under ThreadSanitizer. deploy.yml covers wasm and Linux x64 with clang, on main alone. The
-# app layer and lowpoly are left out (RICHC_BUILD_APP=OFF), as their macOS and Windows backends
-# are not written yet. The tests run as part of each build, so a failing test fails the job, and
-# here a warning does too.
+# x64 under ThreadSanitizer and AddressSanitizer. deploy.yml covers wasm and Linux x64 with clang,
+# on main alone. The app layer and lowpoly are left out (RICHC_BUILD_APP=OFF), as their macOS and
+# Windows backends are not written yet. The tests run as part of each build, so a failing test fails
+# the job, and here a warning does too.
 name: CI
 
 on:
@@ -91,10 +91,14 @@ jobs:
             runner: ubuntu-24.04
             config: Debug
             flags: -fsanitize=thread -O1
+          - name: x64, AddressSanitizer
+            runner: ubuntu-24.04
+            config: Debug
+            flags: -fsanitize=address -O1
     steps:
       - uses: actions/checkout@v5
 
-      # clang from apt.llvm.org, as the runner's own is older; its runtimes include ThreadSanitizer's
+      # clang from apt.llvm.org, as the runner's own is older; its runtimes include the sanitizers'
       - name: Install LLVM and Ninja
         run: |
           wget -qO llvm.sh https://apt.llvm.org/llvm.sh

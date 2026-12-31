@@ -11,6 +11,7 @@
 
 #include <stddef.h>
 
+#include "asan.h"
 #include "platform/heap.h"
 #include "richc/mem.h"
 #include "richc/thread/mutex.h"
@@ -19,7 +20,8 @@ enum {
     RC_PAGE = RC_HEAP_PAGE_SIZE,
     RC_HEADER = RC_MAX_ALIGN,           // chunk header size, so allocations start aligned
     RC_MAX_CHUNK_PAGES = 0xFFFF,        // keeps a chunk's size in bytes within uint32_t
-    RC_RETAIN_PAGES = 256               // free pages kept committed for reuse: 16 MiB
+    RC_RETAIN_PAGES = 256,              // free pages kept committed for reuse: 16 MiB
+    RC_ASAN_PAGES = 1 << 20             // as many pages as any page heap has: 64 GiB
 };
 
 // Largest single allocation: a maximal chunk, less its header.
@@ -107,6 +109,103 @@ static uint32_t rc_align_up(uint32_t n, uint32_t align)
     return (n + align - 1) & ~(align - 1);
 }
 
+// ---- AddressSanitizer ----
+//
+// In a build with the sanitizer, everything in the page heap is poisoned but the headers and what
+// is allocated, so it reports any use of memory that was reset, restored, freed or released, or
+// that is past the end of an allocation, to the byte. In any other build, all this does nothing.
+//
+// An arena passed by value takes no leave when its copy goes. So each time an arena allocates, all
+// that is past its top is poisoned first: what copies of it left there, and what it allocated
+// itself, if it is a copy that is out of date.
+
+// For each chunk, by its first page, the offset from which on all of it is poisoned. Only a chunk's
+// owner touches its entry, or whoever holds the lock while the chunk is nobody's.
+static uint32_t rc_poisoned_from[RC_ASAN ? RC_ASAN_PAGES : 1];
+
+// One past the highest page used since the page heap was set up.
+static uint32_t rc_asan_end;
+
+
+// Poison the chunk at page from offset on.
+static void rc_chunk_poison_from(uint32_t page, uint32_t offset)
+{
+    if (rc_poisoned_from[page] > offset) {
+        rc_asan_poison(rc_page_ptr(page) + offset, rc_poisoned_from[page] - offset);
+        rc_poisoned_from[page] = offset;
+    }
+}
+
+
+// Poison all of a new chunk of pages pages, after its header.
+static void rc_chunk_poison_new(uint32_t page, uint32_t pages)
+{
+    if (RC_ASAN) {
+        rc_poisoned_from[page] = pages * (uint32_t)RC_PAGE;
+        rc_chunk_poison_from(page, RC_HEADER);
+    }
+}
+
+
+// Poison every allocation in the chunk at page, before it goes back to the pool.
+static void rc_chunk_poison_all(uint32_t page)
+{
+    if (RC_ASAN) {
+        rc_chunk_poison_from(page, RC_HEADER);
+    }
+}
+
+
+// Poison all that is past a's top, in its chunk and those after it. Chunks are entered in turn, so
+// past the first one after it with nothing allocated, there is nothing in any.
+static void rc_arena_poison_rest(const rc_arena *a)
+{
+    if (RC_ASAN) {
+        rc_chunk_poison_from(a->chunk, a->top);
+
+        uint32_t page = rc_chunk(a->chunk)->next;
+
+        while (page != 0 && rc_poisoned_from[page] > RC_HEADER) {
+            rc_chunk_poison_from(page, RC_HEADER);
+            page = rc_chunk(page)->next;
+        }
+    }
+}
+
+
+// Let the first size of the need bytes at ptr be used, and none of the rest. Returns ptr.
+static void *rc_asan_fit(void *ptr, uint32_t size, uint32_t need)
+{
+    rc_asan_unpoison(ptr, size);
+    rc_asan_poison((uint8_t *)ptr + size, need - size);
+    return ptr;
+}
+
+
+// Let the size bytes at ptr, the last allocation in a, be used, but not what rounding them up left
+// spare. Returns ptr.
+static void *rc_arena_unpoison(const rc_arena *a, void *ptr, uint32_t size)
+{
+    if (RC_ASAN) {
+        rc_poisoned_from[a->chunk] = a->top;
+    }
+
+    return rc_asan_fit(ptr, size, rc_align_up(size, RC_MAX_ALIGN));
+}
+
+
+// False if the size bytes at ptr are only part of an allocation, as then what rounding them up left
+// spare is in use. Only the sanitizer can tell; without it, always true.
+static bool rc_asan_is_whole(const void *ptr, uint32_t size)
+{
+    if (RC_ASAN) {
+        return size % RC_MAX_ALIGN == 0 || rc_asan_is_poisoned((const uint8_t *)ptr + size);
+    }
+
+    return true;
+}
+
+// ---- growing and trimming ----
 
 // Pages needed to hold bytes (which includes the header).
 static uint32_t rc_pages_for(uint32_t bytes)
@@ -140,6 +239,7 @@ static uint32_t rc_pages_grow(uint32_t count)
     }
 
     rc_mem.used_pages += count;
+    rc_asan_end = rc_mem.used_pages > rc_asan_end ? rc_mem.used_pages : rc_asan_end;
     rc_mem.spare_pages -= spare;
     rc_mem.retained_pages -= spare;
     return page;
@@ -160,6 +260,8 @@ static void rc_top_trim(uint32_t excess)
 // Write a fresh header, linked to nothing, at the start of a chunk of pages pages.
 static void rc_chunk_init(uint32_t page, uint32_t pages)
 {
+    rc_asan_unpoison(rc_page_ptr(page), RC_HEADER);
+    rc_chunk_poison_new(page, pages);
     *(rc_chunk_header *)rc_page_ptr(page) = (rc_chunk_header) {
         .sentinel = RC_CHUNK_SENTINEL ^ page,
         .next = 0,
@@ -201,6 +303,7 @@ static rc_free_header *rc_free_run(uint32_t page)
 // followed in the pool by next.
 static void rc_free_run_init(uint32_t page, uint32_t pages, uint32_t committed, uint32_t next)
 {
+    rc_asan_unpoison(rc_page_ptr(page), RC_HEADER);
     *(rc_free_header *)rc_page_ptr(page) = (rc_free_header) {
         .sentinel = RC_FREE_SENTINEL ^ page,
         .next = next,
@@ -239,6 +342,7 @@ static void rc_free_run_absorb(uint32_t lower, uint32_t upper)
     rc_free_header up = *up_header;
 
     *up_header = (rc_free_header) {0};
+    rc_asan_poison(up_header, RC_HEADER);
     if (low->committed == low->pages) {
         low->committed += up.committed;
     }
@@ -341,6 +445,7 @@ static void rc_top_lower_to(uint32_t page)
         rc_top_trim(rc_mem.spare_pages);
     }
 
+    rc_asan_poison(run, RC_HEADER);
     rc_mem.used_pages = page;
     rc_mem.spare_pages = spare;
 }
@@ -388,6 +493,7 @@ static void rc_pool_release_chain(uint32_t page)
     while (page != 0) {
         uint32_t next = rc_chunk(page)->next;
 
+        rc_chunk_poison_all(page);
         rc_pool_add(page, rc_chunk(page)->pages);
         page = next;
     }
@@ -739,6 +845,7 @@ static bool rc_arena_grow_chunk(rc_arena *a, uint32_t pages)
         return false;
     }
 
+    rc_asan_poison(rc_page_ptr(a->chunk + h->pages), (size_t)taken * RC_PAGE);
     h->pages += taken;
     a->end = h->pages * (uint32_t)RC_PAGE;
     return true;
@@ -781,6 +888,8 @@ static void rc_arena_make_room(rc_arena *a, uint32_t need)
 {
     rc_chunk_header *cur = rc_chunk(a->chunk);
 
+    rc_arena_poison_rest(a);
+
     // A by-value copy of this arena may have grown our chunk since we cached its size
     a->end = cur->pages * (uint32_t)RC_PAGE;
     if (need <= a->end - a->top) {
@@ -820,6 +929,7 @@ static void *rc_arena_take(rc_arena *a, uint32_t pad, uint32_t need)
 {
     uint8_t *result = rc_page_ptr(a->chunk) + a->top + pad;
 
+    rc_arena_poison_rest(a);
     a->top += pad + need;
     return result;
 }
@@ -872,16 +982,18 @@ static bool rc_arena_is_last(const rc_arena *a, uint32_t offset, uint32_t need)
 }
 
 
-// Rewind over ptr, need (aligned) bytes long, if it is the last allocation.
-static bool rc_arena_free_last(rc_arena *a, const void *ptr, uint32_t need)
+// Rewind over ptr, size bytes long, if it is the last allocation.
+static bool rc_arena_free_last(rc_arena *a, const void *ptr, uint32_t size)
 {
     uint32_t offset = rc_arena_offset_of(a, ptr);
 
-    if (!rc_arena_is_last(a, offset, need)) {
+    if (!rc_arena_is_last(a, offset, rc_align_up(size, RC_MAX_ALIGN))) {
         return false;
     }
 
+    RC_ASSERT(rc_asan_is_whole(ptr, size));
     a->top = offset;
+    rc_arena_poison_rest(a);
     return true;
 }
 
@@ -908,6 +1020,7 @@ static bool rc_arena_resize_last(rc_arena *a, uint32_t offset, uint32_t old_need
 
     if (grow == 0) {
         a->top = offset + new_need;
+        rc_arena_poison_rest(a);
         return true;
     }
 
@@ -915,46 +1028,59 @@ static bool rc_arena_resize_last(rc_arena *a, uint32_t offset, uint32_t old_need
         return false;
     }
 
+    rc_arena_poison_rest(a);
     a->top += grow;
     return true;
 }
 
 
-// A new allocation of new_size bytes, starting with the old_size bytes at ptr.
+// A new allocation of new_size bytes, starting with the old_size bytes at ptr, which it replaces.
 static void *rc_arena_move(rc_arena *a, const void *ptr, uint32_t old_size, uint32_t new_size)
 {
     void *result = rc_arena_alloc(a, new_size);
 
     rc_memcpy(result, ptr, old_size);
+    rc_asan_poison(ptr, rc_align_up(old_size, RC_MAX_ALIGN));
     return result;
 }
 
 
 // Resize ptr, both sizes within the limit: in place when it is the last allocation or shrinking,
-// else by moving it. ptr may be memory from elsewhere, with nothing of ours after its old_size
-// bytes, so only the last allocation may grow into what rounding its size up left spare.
+// else by moving it.
 static void *rc_arena_resize(rc_arena *a, void *ptr, uint32_t old_size, uint32_t new_size)
 {
     uint32_t old_need = rc_align_up(old_size, RC_MAX_ALIGN);
     uint32_t new_need = rc_align_up(new_size, RC_MAX_ALIGN);
     uint32_t offset = rc_arena_offset_of(a, ptr);
 
+    RC_ASSERT(rc_asan_is_whole(ptr, old_size));
     if (rc_arena_is_last(a, offset, old_need)) {
         if (rc_arena_resize_last(a, offset, old_need, new_need)) {
-            return ptr;
+            return rc_arena_unpoison(a, ptr, new_size);
         }
     }
-    else if (new_size <= old_size) {
-        return ptr;
+    else if (new_need <= old_need) {
+        return rc_asan_fit(ptr, new_size, old_need);
     }
 
     return rc_arena_move(a, ptr, old_size, new_size);
 }
 
 
+// True if ptr is in the page heap, as every allocation is. (On wasm that is most of memory, the
+// stack included, so there it catches little.)
+static bool rc_is_in_page_heap(const void *ptr)
+{
+    uintptr_t p = (uintptr_t)ptr;
+
+    return p >= rc_mem.base && p - rc_mem.base < (uint64_t)rc_mem.reserved_pages * RC_PAGE;
+}
+
+
 // Resize a non-NULL ptr, panicking if the new size is too large.
 static void *rc_arena_realloc_impl(rc_arena *a, void *ptr, uint32_t old_size, uint32_t new_size)
 {
+    RC_ASSERT(rc_is_in_page_heap(ptr));
     RC_ASSERT(new_size != 0);
     RC_ASSERT(old_size <= RC_MAX_ALLOC);
 
@@ -977,10 +1103,13 @@ void rc_arena_deinit(void)
 {
     rc_mutex_lock(&rc_mem_lock);
     if (rc_mem.reserved_pages) {
+        // Whatever is mapped there next is not ours
+        rc_asan_unpoison(rc_page_ptr(0), (size_t)rc_asan_end * RC_PAGE);
         rc_heap_release(rc_mem.base);
     }
 
     rc_mem = (rc_page_state) {0};
+    rc_asan_end = 0;
     rc_mutex_unlock(&rc_mem_lock);
 }
 
@@ -1014,7 +1143,7 @@ void *rc_arena_alloc(rc_arena *a, uint32_t size)
         rc_arena_out_of_memory(size);
     }
 
-    return rc_arena_bump(a, rc_align_up(size, RC_MAX_ALIGN));
+    return rc_arena_unpoison(a, rc_arena_bump(a, rc_align_up(size, RC_MAX_ALIGN)), size);
 }
 
 
@@ -1044,7 +1173,7 @@ void *rc_arena_alloc_aligned(rc_arena *a, uint32_t size, uint32_t align)
         rc_arena_out_of_memory(size);
     }
 
-    return rc_arena_bump_aligned(a, rc_align_up(size, RC_MAX_ALIGN), align);
+    return rc_arena_unpoison(a, rc_arena_bump_aligned(a, rc_align_up(size, RC_MAX_ALIGN), align), size);
 }
 
 
@@ -1058,7 +1187,7 @@ bool rc_arena_free(rc_arena *a, void *ptr, uint32_t size)
         return false;
     }
 
-    return rc_arena_free_last(a, ptr, rc_align_up(size, RC_MAX_ALIGN));
+    return rc_arena_free_last(a, ptr, size);
 }
 
 
@@ -1095,6 +1224,7 @@ void rc_arena_reset(rc_arena *a)
 
     if (a->first) {
         rc_arena_enter_chunk(a, a->first);
+        rc_arena_poison_rest(a);
     }
 }
 
@@ -1118,6 +1248,7 @@ void rc_arena_restore(rc_arena *a, rc_arena_mark mark)
     rc_arena_enter_chunk(a, mark.chunk);
     RC_ASSERT(mark.top >= RC_HEADER && mark.top <= a->end);
     a->top = mark.top;
+    rc_arena_poison_rest(a);
 }
 
 

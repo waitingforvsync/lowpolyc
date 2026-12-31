@@ -296,48 +296,6 @@ RC_TEST_STEP(array, push_growth, fix)
 }
 
 
-// Push 0 to num - 1 onto a, which starts in buffer, returning whether it is still there after.
-static bool stays_in(const int32_t *buffer, rc_array_i32 *a, int32_t num, rc_arena *arena)
-{
-    for (int32_t i = 0; i < num; i++) {
-        rc_array_i32_push(a, i, arena);
-    }
-
-    return a->data == buffer;
-}
-
-
-RC_TEST_STEP(array, a_fixed_buffer_is_outgrown_into_the_arena, fix)
-{
-    int32_t buffer[5] = {0};
-    rc_array_i32 a = {.data = buffer, .cap = RC_COUNT(buffer)};
-
-    // It needs no arena until it is full
-    RC_CHECK_TRUE(stays_in(buffer, &a, 5, NULL));
-    RC_CHECK(rc_array_i32_push(&a, 5, &fix->a), ==, 5u);
-    RC_CHECK_TRUE(a.data != buffer);
-    RC_CHECK(a.cap, ==, 10u);
-    for (uint32_t i = 0; i < a.num; i++) {
-        RC_CHECK(rc_array_i32_get(&a, i), ==, (int32_t)i);
-    }
-
-    // The buffer is left as it was
-    RC_CHECK(buffer[4], ==, 4);
-}
-
-
-RC_TEST_STEP(array, a_fixed_buffer_reserves_past_its_end_in_the_arena, fix)
-{
-    // 5 and 6 elements round up to the same size in an arena
-    int32_t buffer[5] = {0};
-    rc_array_i32 a = {.data = buffer, .cap = RC_COUNT(buffer)};
-
-    rc_array_i32_reserve(&a, 6, &fix->a);
-    RC_CHECK_TRUE(a.data != buffer);
-    RC_CHECK(a.cap, ==, 6u);
-}
-
-
 RC_TEST_STEP(array, push_n, fix)
 {
     rc_array_i32 a = pushed((int32_t[]) {1}, 1, &fix->a);

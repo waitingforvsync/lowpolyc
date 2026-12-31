@@ -3,6 +3,7 @@
 add_executable(richc_core_test
     main.c
     test_arena.c
+    test_arena_asan.c
     test_arena_ts.c
     test_array.c
     test_array_headers.c
@@ -68,6 +69,9 @@ add_executable(richc_core_test
 )
 
 target_link_libraries(richc_core_test PRIVATE richc_test)
+
+# For asan.h, which is private to core
+target_include_directories(richc_core_test PRIVATE ../src)
 
 # These compare against the C library, which wasm has none of
 if(NOT RICHC_WASM)
