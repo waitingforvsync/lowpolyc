@@ -641,8 +641,10 @@ On GL:
   which encodes as it writes). Every byte survives both ways: all 256 values
   in every channel, on Mesa natively, and in Chrome on the GPU (ANGLE over GL)
   and SwiftShader. An app that only ever draws through one view never copies.
-  Sampling reads through the view's encoding in the same way. Only the first
-  mip is copied, as textures have only one so far; step 7d copies every mip.
+  Sampling reads through the view's encoding in the same way. A mip is copied
+  when it is used, all its layers with it. The draw reads a 2D texture, so the
+  layers of arrays, cubes and 3D textures are each copied to one first, with
+  `glCopyTexSubImage2D`, which keeps their bytes.
 - **BGRA is held as RGBA**, as neither can draw to BGRA. Only
   `write_texture`, which swaps them, and later copies between textures and
   buffers, see the order of the bytes.
@@ -707,7 +709,8 @@ On GL:
   will shift the attribute offsets, and assert if the shader reads
   `vertex_index` or `instance_index` (which needs packages to record it).
 - **Render passes**: a framebuffer made once per set of attachments and
-  cached, until one of its textures goes. Load ops are `glClearBuffer*`,
+  cached, until one of its textures goes (copies between twins make their own,
+  as two for every layer would fill the cache). Load ops are `glClearBuffer*`,
   discarding stores `glInvalidateFramebuffer`. `depth24plus` is
   `GL_DEPTH_COMPONENT24`. Each texture knows whether its contents are
   defined: WebGPU's start as zeros, and read as zeros again once discarded,
@@ -755,7 +758,8 @@ notice.
 ### Testing
 
 - **Pixel tests** (`test/test_gfx.c`, `test/test_gfx_blend.c` for blending
-  and write masks, and `test/test_gfx_texture.c` for textures and samplers),
+  and write masks, `test/test_gfx_texture.c` for textures and samplers, and
+  `test/test_gfx_dimensions.c` for mips, arrays, cubes and 3D textures),
   drawing on a device with no window through a private hook
   (`src/gfx/headless.h`). There, a GL error asserts in a debug build, as GL
   skips what it refuses and the pixels may not show it.
@@ -827,7 +831,9 @@ with an image it makes itself until PNG loading exists.
   - a bind group's view shows every array layer, though it may leave out mips;
   - one draw's views of the same texture show the same mips;
   - colour targets share one blend state and write mask;
-  - a stage uses at most 16 pairs of texture and sampler.
+  - a stage uses at most 16 pairs of texture and sampler;
+  - a 2D texture is at most 4096 texels each way with 256 layers, and a 3D one
+    2048, all of which GL is checked for at the start.
 
   Where compatibility mode is stricter than we need, we keep WebGPU's core
   behaviour: views may have the sRGB twin's format, and `textureLoad` may read
@@ -864,10 +870,15 @@ On GL:
   Anisotropy needs `EXT_texture_filter_anisotropic`; without it, it is 1, as
   WebGPU allows.
 - **A view's mips** are the texture's `GL_TEXTURE_BASE_LEVEL` and `MAX_LEVEL`,
-  set when it is bound.
+  set each time it is bound. They are the texture's, not the unit's, hence
+  compatibility mode's rule that a draw's views of a texture show the same
+  mips, which a draw asserts.
 - **A view's format** picks the GL texture of its encoding, as render passes
-  do, so sampling through the twin copies the contents across first if they
-  are in the other: from 7d, every mip and layer.
+  do, so sampling through the twin copies the contents of the view's mips
+  across first if they are in the other.
+- **What a GL texture is** (2D, array, cube or 3D) is fixed when it is made, so
+  it comes from the texture's `texture_binding_view_dimension`. Each layer,
+  face or slice is attached, and written, one at a time.
 - **`write_texture`** is `glTexSubImage`, always of rows with no gaps between
   them (`GL_UNPACK_ALIGNMENT` 1). If the caller's have gaps, or are BGRA, whose
   bytes must be swapped, they are packed in scratch first, about 64 KB at a
@@ -876,9 +887,11 @@ On GL:
   isn't aligned for the typed array WebGL wants.
 - **Zeros**: a texture is cleared to zeros before the first use that could show
   what is undefined: sampling it, loading it, or drawing or writing to only
-  part of it. What is defined is tracked for each mip and layer once 7d can
-  draw to one. A render pass clears; anything else writes zeros, which works
-  for every format, those that can't be drawn to included.
+  part of it. What is defined is tracked for each mip, its layers or slices
+  together, which needs only a byte a mip. So the first write or draw to one
+  layer writes zeros to the whole mip, once, and discarding one layer of
+  several clears it instead. A render pass clears; anything else writes zeros,
+  which works for every format, those that can't be drawn to included.
 - **Reading through both encodings** in one pass is allowed, so a texture knows
   which of its two GL textures hold its contents, one or both. Copying them
   across takes a draw, so textures a pass binds are made ready before it
@@ -899,22 +912,24 @@ On GL:
   mip and layer, through every bind group set in the pass. So a pass asserts
   only if a view bound takes in the mip it draws to: reading one mip while
   drawing the next, as making mips does, is allowed, and by ES 3.0 too, where
-  `GL_TEXTURE_MAX_LEVEL` leaves the attached mip out. To check early in 7d:
-  that browsers' WebGL2 allows it as well.
+  `GL_TEXTURE_MAX_LEVEL` leaves the attached mip out. Browsers' WebGL2 allows
+  it as well: measured for every kind of texture, in Chrome (on the GPU and
+  SwiftShader) and Firefox, which refuse a range that takes in the mip drawn.
 
 Steps, each followed by an adversarial review:
 
 - **7a. The header and the sample** (done), reviewed together before anything is
   built behind them.
-- **7b. `texturedCube`** (done). The table of formats, 2D textures, `write_texture`,
-  samplers, and binding textures, the surface's too. Natively, then wasm, with
-  pixel tests of orientation, filtering, address modes, strides, sRGB and each
-  format. The asserts are untested, as `test.h` has no way to expect one.
+- **7b. `texturedCube`** (done). The table of formats, 2D textures,
+  `write_texture`, samplers, and binding textures, the surface's too. Natively,
+  then wasm, with pixel tests of orientation, filtering, address modes,
+  strides, sRGB and each format. The asserts are untested, as `test.h` has no
+  way to expect one.
 - **7c. Blending and write masks** (done), with pixel tests of every factor and
   operation, and of blending in linear through an sRGB view.
-- **7d. Mips, arrays, cubes and 3D textures**: written, drawn to and sampled,
-  and the copies between twins for all of them. Samplers' LOD clamps and mipmap
-  filters show nothing until there are mips, so they are tested here.
+- **7d. Mips, arrays, cubes and 3D textures** (done): written, drawn to and
+  sampled, and the copies between twins for all of them, with samplers' LOD
+  clamps and mipmap filters, which show nothing until there are mips.
 
 Not yet: stencil, multisampling and its resolves, compressed formats, copies
 between textures and buffers, and storage textures.

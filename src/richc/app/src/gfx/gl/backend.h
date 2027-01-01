@@ -30,6 +30,14 @@
 // bigger, as its window can.
 #define RC_GL_MAX_TEXTURE_SIZE 4096
 
+// The widest, highest and deepest a 3D texture can be, and the most layers a 2D one can have, in
+// WebGPU's compatibility mode.
+#define RC_GL_MAX_3D_TEXTURE_SIZE 2048
+#define RC_GL_MAX_ARRAY_LAYERS 256
+
+// The most mips a texture can have: those of one RC_GL_MAX_TEXTURE_SIZE wide, down to one texel.
+#define RC_GL_MAX_MIPS 13
+
 // The largest uniform buffer binding ES 3.0 and WebGL2 promise (GL_MAX_UNIFORM_BLOCK_SIZE).
 #define RC_GL_MAX_UNIFORM_BINDING_SIZE 16384u
 
@@ -155,20 +163,33 @@ typedef struct rc_gl_storage {
     GLuint names[RC_GL_ENCODING_COUNT];  // by rc_gl_encoding, 0 until made
 } rc_gl_storage;
 
-// A texture: its GL textures, and which of them hold its contents. Drawing or writing leaves them
-// in one, and reading through the other encoding copies them there too. None holds them at first,
-// or once they are discarded: WebGPU's read as zeros then, where GL's are undefined, so whatever
-// would show them clears them to zeros first.
+// A texture: its GL textures, and which of them hold each mip's contents. Drawing or writing leaves
+// a mip in one, and reading through the other encoding copies it there too. None holds it at first,
+// or once it is discarded: WebGPU's read as zeros then, where GL's are undefined, so whatever would
+// show them clears them to zeros first. All of a mip's layers, or slices, are held alike, so what
+// changes one of them first has the GL texture it changes hold the others too.
 typedef struct rc_gl_texture {
     rc_gl_storage storage;
-    rc_vec2i size;
+    rc_vec3i size;              // the first mip's; z is its depth, or how many layers it has
     uint32_t mip_level_count;
-    uint32_t usage;   // rc_gfx_texture_usage bits
-    uint8_t holders;  // a bit for each rc_gl_encoding whose GL texture holds the contents
-    uint8_t format;   // rc_gfx_texture_format
-    uint8_t twin;     // rc_gfx_texture_format: format's twin, if views can have it, or NONE
-    bool surface;     // the surface's, which owns it
+    uint32_t usage;             // rc_gfx_texture_usage bits
+    uint8_t format;             // rc_gfx_texture_format
+    uint8_t twin;               // rc_gfx_texture_format: format's twin, if views can have it, or NONE
+    uint8_t binding_dimension;  // rc_gfx_texture_view_dimension: what shaders read it as
+    bool surface;               // the surface's, which owns it
+
+    // For each mip, a bit for each rc_gl_encoding whose GL texture holds its contents
+    uint8_t holders[RC_GL_MAX_MIPS];
 } rc_gl_texture;
+
+// One image in a GL texture, as a framebuffer draws to: a mip of one layer, a cube's face, or a 3D
+// texture's slice. A name of 0 is none.
+typedef struct rc_gl_image {
+    GLuint name;
+    GLenum target;  // what the GL texture is: GL_TEXTURE_2D, say
+    uint32_t level;
+    uint32_t layer;
+} rc_gl_image;
 
 // A sampler: its GL sampler object, and whether it compares.
 typedef struct rc_gl_sampler {
@@ -207,6 +228,7 @@ typedef struct rc_gl_layout_entry {
     uint8_t type;         // rc_shader_binding_type; NONE past the last
     uint8_t point;        // a uniform buffer's GL binding point
     uint8_t sample_type;  // a texture's rc_shader_sample
+    uint8_t dimension;    // a texture's rc_gfx_texture_view_dimension
     bool filtered;        // a texture read with a sampler, so its format must be filterable
 } rc_gl_layout_entry;
 
@@ -311,10 +333,10 @@ typedef struct rc_gl_command_buffer {
     rc_array_gl_command commands;
 } rc_gl_command_buffer;
 
-// A framebuffer for a render pass's attachments, by their GL textures (0 for none).
+// A framebuffer for a render pass's attachments, by their images.
 typedef struct rc_gl_framebuffer {
-    GLuint color;
-    GLuint depth;
+    rc_gl_image color;
+    rc_gl_image depth;
     GLuint framebuffer;
 } rc_gl_framebuffer;
 
@@ -531,35 +553,68 @@ void rc_gl_check_drawable(uint8_t format, rc_str where);
 // (with only NONE after it), or NONE. Each must be format or its twin, as in WebGPU.
 uint8_t rc_gl_twin_among(uint8_t format, const uint8_t view_formats[RC_GFX_MAX_VIEW_FORMATS]);
 
-// A new 2D GL texture of internal_format and size, with levels mips, its contents undefined. Read
-// without a sampler, it shows its texels as they are.
-GLuint rc_gl_make_texture(GLenum internal_format, rc_vec2i size, uint32_t levels);
+// A new GL texture for target (GL_TEXTURE_2D, say), of internal_format and size, whose z is depth
+// or layers, with levels mips, its contents undefined. Read without a sampler, it shows its texels
+// as they are.
+GLuint rc_gl_make_texture(GLenum target, GLenum internal_format, rc_vec3i size, uint32_t levels);
+
+// Have the GL texture bound to target show shaders just its count mips from base.
+void rc_gl_show_levels(GLenum target, uint32_t base, uint32_t count);
 
 // Delete storage's GL textures, and the framebuffers drawing to them, and zero it.
 void rc_gl_release_storage(rc_gl_storage *storage);
 
-// The encoding of a GL texture holding t's contents, which must be defined: its format's own if it
-// does, or else its twin's.
-rc_gl_encoding rc_gl_holder_of(const rc_gl_texture *t);
+// What the GL textures of t are: GL_TEXTURE_2D, say.
+GLenum rc_gl_target_of(const rc_gl_texture *t);
 
-// The GL texture of texture to draw to through a view of view_format, which holds the contents
-// from then on. If keep, it is given them first if it doesn't have them, or zeros if there are
-// none to give.
-GLuint rc_gl_texture_for_drawing(rc_gfx_texture texture, uint8_t view_format, bool keep);
+// The size of t's mip level. z is its depth, or how many layers it has.
+rc_vec3i rc_gl_mip_size(const rc_gl_texture *t, uint32_t level);
 
-// The GL texture of texture to read through a view of view_format, given the contents first if it
-// doesn't have them, or zeros if they are undefined.
-GLuint rc_gl_texture_for_reading(rc_gfx_texture texture, uint8_t view_format);
+// Whether t is a 3D texture.
+static inline bool rc_gl_is_volume(const rc_gl_texture *t)
+{
+    return t->binding_dimension == RC_GFX_TEXTURE_VIEW_DIMENSION_3D;
+}
+
+// How many array layers t has: 1 if it is 3D, which has slices instead.
+static inline uint32_t rc_gl_layer_count(const rc_gl_texture *t)
+{
+    return rc_gl_is_volume(t) ? 1 : (uint32_t)t->size.z;
+}
+
+// The encoding of a GL texture holding the contents of t's mip level, which must be defined: its
+// format's own if it does, or else its twin's.
+rc_gl_encoding rc_gl_holder_of(const rc_gl_texture *t, uint32_t level);
+
+// The image to draw to through view, of one mip and layer, or if it is of a 3D texture, its slice
+// depth_slice. Its GL texture holds the mip's contents from then on. If keep, or if other layers or
+// slices share the mip, it is given them first if it doesn't have them, or zeros if there are none
+// to give.
+rc_gl_image rc_gl_image_for_drawing(rc_gfx_texture_view view, uint32_t depth_slice, bool keep);
+
+// The GL texture to read through view, given the contents of the view's mips first if it doesn't
+// have them, or zeros where they are undefined.
+GLuint rc_gl_texture_for_reading(rc_gfx_texture_view view);
 
 // Swap red and blue in each of count texels, of 4 bytes, from RGBA to BGRA or back.
 void rc_gl_swap_red_and_blue(uint8_t *texels, uint32_t count);
 
-// Copy the GL texture source, of size pixels, to the framebuffer bound for drawing, as conversion
-// says. Only its first mip is copied.
-void rc_gl_convert(GLuint source, rc_vec2i size, rc_gl_conversion conversion);
+// Copy mip level of the 2D GL texture source, of size pixels, to the framebuffer bound for drawing,
+// as conversion says.
+void rc_gl_convert(GLuint source, uint32_t level, rc_vec2i size, rc_gl_conversion conversion);
 
-// The framebuffer drawing to the GL textures color and depth (0 for none), made the first time.
-GLuint rc_gl_framebuffer_for(GLuint color, GLuint depth);
+// The one image of the GL texture name, a 2D one of one mip.
+static inline rc_gl_image rc_gl_only_image(GLuint name)
+{
+    return (rc_gl_image) {.name = name, .target = GL_TEXTURE_2D};
+}
+
+// A new GL framebuffer drawing to the images color and depth (zero for none), for the caller to
+// delete. It is left bound for drawing.
+GLuint rc_gl_make_framebuffer(rc_gl_image color, rc_gl_image depth);
+
+// The framebuffer drawing to the images color and depth, made the first time.
+GLuint rc_gl_framebuffer_for(rc_gl_image color, rc_gl_image depth);
 
 // Forget and delete every framebuffer drawing to the GL texture, which is going.
 void rc_gl_forget_framebuffers_of(GLuint texture);

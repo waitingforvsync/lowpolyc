@@ -78,6 +78,10 @@ typedef char GLchar;
 #define GL_FUNC_REVERSE_SUBTRACT 0x800B
 
 #define GL_TEXTURE_2D 0x0DE1
+#define GL_TEXTURE_3D 0x806F
+#define GL_TEXTURE_2D_ARRAY 0x8C1A
+#define GL_TEXTURE_CUBE_MAP 0x8513
+#define GL_TEXTURE_CUBE_MAP_POSITIVE_X 0x8515
 #define GL_TEXTURE0 0x84C0
 #define GL_NEAREST 0x2600
 #define GL_LINEAR 0x2601
@@ -93,6 +97,8 @@ typedef char GLchar;
 #define GL_REPEAT 0x2901
 #define GL_CLAMP_TO_EDGE 0x812F
 #define GL_MIRRORED_REPEAT 0x8370
+#define GL_TEXTURE_BASE_LEVEL 0x813C
+#define GL_TEXTURE_MAX_LEVEL 0x813D
 #define GL_TEXTURE_MIN_LOD 0x813A
 #define GL_TEXTURE_MAX_LOD 0x813B
 #define GL_TEXTURE_COMPARE_MODE 0x884C
@@ -101,6 +107,9 @@ typedef char GLchar;
 #define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
 #define GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT 0x84FF
 #define GL_MAX_TEXTURE_SIZE 0x0D33
+#define GL_MAX_3D_TEXTURE_SIZE 0x8073
+#define GL_MAX_ARRAY_TEXTURE_LAYERS 0x88FF
+#define GL_MAX_CUBE_MAP_TEXTURE_SIZE 0x851C
 #define GL_UNPACK_ALIGNMENT 0x0CF5
 
 #define GL_BYTE 0x1400
@@ -212,6 +221,8 @@ typedef char GLchar;
     X(void, glClearBufferuiv, (GLenum buffer, GLint drawbuffer, const GLuint *value)) \
     X(void, glColorMask, (GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha)) \
     X(void, glCompileShader, (GLuint shader)) \
+    X(void, glCopyTexSubImage2D, (GLenum target, GLint level, GLint x, GLint y, GLint source_x, GLint source_y, GLsizei width, \
+                                  GLsizei height)) \
     X(GLuint, glCreateProgram, (void)) \
     X(GLuint, glCreateShader, (GLenum type)) \
     X(void, glCullFace, (GLenum mode)) \
@@ -230,6 +241,7 @@ typedef char GLchar;
     X(void, glEnable, (GLenum cap)) \
     X(void, glEnableVertexAttribArray, (GLuint index)) \
     X(void, glFramebufferTexture2D, (GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level)) \
+    X(void, glFramebufferTextureLayer, (GLenum target, GLenum attachment, GLuint texture, GLint level, GLint layer)) \
     X(void, glFrontFace, (GLenum mode)) \
     X(void, glGenBuffers, (GLsizei n, GLuint *buffers)) \
     X(void, glGenFramebuffers, (GLsizei n, GLuint *framebuffers)) \
@@ -253,8 +265,11 @@ typedef char GLchar;
     X(void, glShaderSource, (GLuint shader, GLsizei count, const GLchar *const *string, const GLint *length)) \
     X(void, glTexParameteri, (GLenum target, GLenum pname, GLint param)) \
     X(void, glTexStorage2D, (GLenum target, GLsizei levels, GLenum internal_format, GLsizei width, GLsizei height)) \
+    X(void, glTexStorage3D, (GLenum target, GLsizei levels, GLenum internal_format, GLsizei width, GLsizei height, GLsizei depth)) \
     X(void, glTexSubImage2D, (GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, \
                               GLenum type, const void *pixels)) \
+    X(void, glTexSubImage3D, (GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei width, GLsizei height, GLsizei depth, \
+                              GLenum format, GLenum type, const void *pixels)) \
     X(void, glUniform1i, (GLint location, GLint value)) \
     X(void, glUniformBlockBinding, (GLuint program, GLuint block_index, GLuint block_binding)) \
     X(void, glUseProgram, (GLuint program)) \

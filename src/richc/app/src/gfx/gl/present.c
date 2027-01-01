@@ -159,7 +159,7 @@ static GLuint rc_gl_conversion_program(rc_gl_conversion conversion)
 }
 
 
-void rc_gl_convert(GLuint source, rc_vec2i size, rc_gl_conversion conversion)
+void rc_gl_convert(GLuint source, uint32_t level, rc_vec2i size, rc_gl_conversion conversion)
 {
     RC_ASSERT(conversion.color_space <= RC_GFX_COLOR_SPACE_DISPLAY_P3_LINEAR);
 
@@ -174,6 +174,7 @@ void rc_gl_convert(GLuint source, rc_vec2i size, rc_gl_conversion conversion)
     rc_glBindVertexArray(0);
     rc_glActiveTexture(GL_TEXTURE0);
     rc_glBindTexture(GL_TEXTURE_2D, source);
+    rc_gl_show_levels(GL_TEXTURE_2D, level, 1);
     rc_glDrawArraysInstanced(GL_TRIANGLES, 0, 3, 1);
     rc_glBindTexture(GL_TEXTURE_2D, 0);
 }
@@ -185,7 +186,7 @@ void rc_gl_convert(GLuint source, rc_vec2i size, rc_gl_conversion conversion)
 static rc_gl_conversion rc_gl_window_conversion(const rc_gl_surface *s, const rc_gl_texture *t)
 {
     return (rc_gl_conversion) {
-        .srgb_source = rc_gl_holder_of(t) == RC_GL_ENCODING_SRGB,
+        .srgb_source = rc_gl_holder_of(t, 0) == RC_GL_ENCODING_SRGB,
         .color_space = s->color_space,
         .target_p3 = s->window_p3,
         .premultiplied = s->alpha_mode == RC_GFX_ALPHA_MODE_PREMULTIPLIED,
@@ -208,7 +209,7 @@ static bool rc_gl_needs_drawing(rc_gl_conversion c, uint8_t format)
 // Copy the GL texture source, of size pixels, to the window with a blit, alpha and all.
 static void rc_gl_blit_to_window(GLuint source, rc_vec2i size)
 {
-    rc_glBindFramebuffer(GL_READ_FRAMEBUFFER, rc_gl_framebuffer_for(source, 0));
+    rc_glBindFramebuffer(GL_READ_FRAMEBUFFER, rc_gl_framebuffer_for(rc_gl_only_image(source), (rc_gl_image) {0}));
     rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_the_backend.window_framebuffer);
     rc_glDisable(GL_SCISSOR_TEST);
     rc_glBlitFramebuffer(0, 0, size.x, size.y, 0, size.y, size.x, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
@@ -235,7 +236,7 @@ static void rc_gl_discard(GLuint source)
 {
     GLenum attachment = GL_COLOR_ATTACHMENT0;
 
-    rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_framebuffer_for(source, 0));
+    rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_framebuffer_for(rc_gl_only_image(source), (rc_gl_image) {0}));
     rc_glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &attachment);
 }
 
@@ -244,15 +245,16 @@ static void rc_gl_discard(GLuint source)
 // contents go.
 static void rc_gl_show_in_window(const rc_gl_surface *s, const rc_gl_texture *t)
 {
-    GLuint source = t->storage.names[rc_gl_holder_of(t)];
+    GLuint source = t->storage.names[rc_gl_holder_of(t, 0)];
+    rc_vec2i size = rc_vec2i_make(t->size.x, t->size.y);
     rc_gl_conversion conversion = rc_gl_window_conversion(s, t);
 
     if (rc_gl_needs_drawing(conversion, t->format)) {
         rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_the_backend.window_framebuffer);
-        rc_gl_convert(source, t->size, conversion);
+        rc_gl_convert(source, 0, size, conversion);
     }
     else {
-        rc_gl_blit_to_window(source, t->size);
+        rc_gl_blit_to_window(source, size);
         if (conversion.opaque) {
             rc_gl_make_window_opaque();
         }
@@ -275,7 +277,7 @@ bool rc_gfx_present(void)
 
     // With nothing in it (or that discarded), the texture is all zeros, transparent black, so the
     // window can be cleared to that instead, opaque if the surface is
-    if (t.holders != 0) {
+    if (t.holders[0] != 0) {
         rc_gl_show_in_window(s, &t);
     }
     else {

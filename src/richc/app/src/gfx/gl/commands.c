@@ -78,8 +78,8 @@ static uint32_t rc_gl_color_attachment_count(const rc_gfx_render_pass_desc *desc
 }
 
 
-// True if a render pass can draw to view: a live texture made to be drawn to, seen as a colour
-// format, or with depth, a depth format.
+// True if a render pass can draw to view: one mip and one layer of a live texture made to be drawn
+// to, seen as a colour format, or with depth, a depth format.
 static bool rc_gl_attachment_view_is_valid(rc_gfx_texture_view view, bool depth)
 {
     rc_genpool_gl_texture *textures = &rc_gl_the_backend.textures;
@@ -94,14 +94,23 @@ static bool rc_gl_attachment_view_is_valid(rc_gfx_texture_view view, bool depth)
         return false;
     }
 
-    return rc_gl_is_depth_format(view.format) == depth;
+    return view.mip_level_count == 1 && view.array_layer_count == 1 && rc_gl_is_depth_format(view.format) == depth;
 }
 
 
-// The size of the texture a view draws to.
-static rc_vec2i rc_gl_view_size(rc_gfx_texture_view view)
+// The size of the mip a view draws to. z is its depth, or how many layers it has.
+static rc_vec3i rc_gl_view_size(rc_gfx_texture_view view)
 {
-    return rc_genpool_gl_texture_get(&rc_gl_the_backend.textures, view.texture).size;
+    return rc_gl_mip_size(rc_genpool_gl_texture_at_const(&rc_gl_the_backend.textures, view.texture), view.base_mip_level);
+}
+
+
+// True if view has slice depth_slice to draw to: only a 3D texture has any but 0.
+static bool rc_gl_has_slice(rc_gfx_texture_view view, uint32_t depth_slice)
+{
+    bool volume = view.dimension == RC_GFX_TEXTURE_VIEW_DIMENSION_3D;
+
+    return depth_slice == 0 || (volume && depth_slice < (uint32_t)rc_gl_view_size(view).z);
 }
 
 
@@ -112,18 +121,13 @@ static bool rc_gl_color_attachment_is_valid(const rc_gfx_color_attachment *attac
         return false;
     }
 
-    // Only a 3D texture has slices
-    if (attachment->depth_slice != 0) {
-        return false;
-    }
-
-    return rc_gl_attachment_view_is_valid(attachment->view, false);
+    return rc_gl_attachment_view_is_valid(attachment->view, false) && rc_gl_has_slice(attachment->view, attachment->depth_slice);
 }
 
 
-// True if a render pass can use attachment as its depth attachment, at size like its colour
-// attachment's, with ops we know and a clear value WebGPU allows.
-static bool rc_gl_depth_attachment_is_valid(const rc_gfx_depth_stencil_attachment *attachment, rc_vec2i size)
+// True if a render pass can use attachment as its depth attachment, as wide and high as size, its
+// colour attachment's, with ops we know and a clear value WebGPU allows.
+static bool rc_gl_depth_attachment_is_valid(const rc_gfx_depth_stencil_attachment *attachment, rc_vec3i size)
 {
     if (attachment->depth_load_op > RC_GFX_LOAD_OP_LOAD || attachment->depth_store_op > RC_GFX_STORE_OP_DISCARD) {
         return false;
@@ -133,7 +137,13 @@ static bool rc_gl_depth_attachment_is_valid(const rc_gfx_depth_stencil_attachmen
         return false;
     }
 
-    return rc_gl_attachment_view_is_valid(attachment->view, true) && rc_vec2i_is_equal(rc_gl_view_size(attachment->view), size);
+    if (!rc_gl_attachment_view_is_valid(attachment->view, true)) {
+        return false;
+    }
+
+    rc_vec3i depth_size = rc_gl_view_size(attachment->view);
+
+    return depth_size.x == size.x && depth_size.y == size.y;
 }
 
 
@@ -156,7 +166,7 @@ static bool rc_gl_render_pass_desc_is_valid(const rc_gfx_render_pass_desc *desc)
     }
 
     const rc_gfx_depth_stencil_attachment *depth = &desc->depth_stencil_attachment;
-    rc_vec2i size = rc_gl_view_size(desc->color_attachments[0].view);
+    rc_vec3i size = rc_gl_view_size(desc->color_attachments[0].view);
 
     return rc_gfx_texture_is_none(depth->view.texture) || rc_gl_depth_attachment_is_valid(depth, size);
 }
@@ -222,29 +232,40 @@ void rc_gfx_render_pass_set_pipeline(rc_gfx_render_pass pass, rc_gfx_render_pipe
 }
 
 
-// True if texture is one of the attachments of the pass e is recording.
-static bool rc_gl_is_attachment(const rc_gl_encoder *e, rc_gfx_texture texture)
+// True if view shows the mip that attachment, a render pass attachment's view, draws to. It shows
+// all the mip's layers, as a bind group's views do.
+static bool rc_gl_shows_attachment(rc_gfx_texture_view view, rc_gfx_texture_view attachment)
+{
+    uint32_t level = attachment.base_mip_level;
+    bool shows_mip = level >= view.base_mip_level && level - view.base_mip_level < view.mip_level_count;
+
+    return shows_mip && rc_gfx_texture_is_equal(view.texture, attachment.texture);
+}
+
+
+// True if view, a bind group's, shows a mip that one of the attachments of e's pass draws to.
+static bool rc_gl_shows_any_attachment(const rc_gl_encoder *e, rc_gfx_texture_view view)
 {
     const rc_gfx_render_pass_desc *desc = &rc_view_gl_command_at(e->commands.view, e->pass_command)->begin_render_pass;
 
     for (uint32_t i = 0; i < RC_GFX_MAX_COLOR_ATTACHMENTS; i++) {
-        if (rc_gfx_texture_is_equal(desc->color_attachments[i].view.texture, texture)) {
+        if (rc_gl_shows_attachment(view, desc->color_attachments[i].view)) {
             return true;
         }
     }
 
-    return rc_gfx_texture_is_equal(desc->depth_stencil_attachment.view.texture, texture);
+    return rc_gl_shows_attachment(view, desc->depth_stencil_attachment.view);
 }
 
 
-// True if group binds one of the attachments of the pass e is recording, which can't be read while
-// the pass draws to it.
+// True if group binds what one of the attachments of the pass e is recording draws to, which can't
+// be read while the pass does. Another mip of the same texture can, as making mips does.
 static bool rc_gl_reads_attachment(const rc_gl_encoder *e, rc_gfx_bind_group group)
 {
     const rc_gl_bind_group *g = rc_genpool_gl_bind_group_at_const(&rc_gl_the_backend.bind_groups, group);
 
     for (uint32_t i = 0; i < g->binding_count; i++) {
-        if (g->bindings[i].type == RC_SHADER_BINDING_TYPE_TEXTURE && rc_gl_is_attachment(e, g->bindings[i].view.texture)) {
+        if (g->bindings[i].type == RC_SHADER_BINDING_TYPE_TEXTURE && rc_gl_shows_any_attachment(e, g->bindings[i].view)) {
             return true;
         }
     }
@@ -309,6 +330,40 @@ static bool rc_gl_bind_group_fits(const rc_gl_encoder *e, uint32_t index)
 }
 
 
+// The view that the bind groups set on e have for unit.
+static rc_gfx_texture_view rc_gl_view_for(const rc_gl_encoder *e, rc_gl_texture_unit unit)
+{
+    rc_gfx_bind_group group = e->bind_groups[unit.texture.group];
+
+    return rc_genpool_gl_bind_group_at_const(&rc_gl_the_backend.bind_groups, group)->bindings[unit.texture.index].view;
+}
+
+
+// True if a and b show different mips of one texture, as a draw's can't: a GL texture has one range
+// of mips, whichever unit reads it.
+static bool rc_gl_views_clash(rc_gfx_texture_view a, rc_gfx_texture_view b)
+{
+    bool same_mips = a.base_mip_level == b.base_mip_level && a.mip_level_count == b.mip_level_count;
+
+    return rc_gfx_texture_is_equal(a.texture, b.texture) && !same_mips;
+}
+
+
+// True if no two of the views p's texture units read, from the bind groups set on e, clash.
+static bool rc_gl_views_agree(const rc_gl_encoder *e, const rc_gl_pipeline *p)
+{
+    for (uint32_t i = 0; i < p->textures.count; i++) {
+        for (uint32_t j = 0; j < i; j++) {
+            if (rc_gl_views_clash(rc_gl_view_for(e, p->textures.units[i]), rc_gl_view_for(e, p->textures.units[j]))) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
+
 // The bytes a draw reads from a buffer laid out as layout, count elements of it from the start:
 // (count - 1) elements in, to the end of its last attribute. 0 for no elements.
 static uint64_t rc_gl_bytes_read(const rc_gfx_vertex_buffer_layout *layout, uint64_t count)
@@ -363,6 +418,7 @@ void rc_gfx_render_pass_draw(rc_gfx_render_pass pass, uint32_t vertex_count, uin
         RC_ASSERT(rc_gl_bind_group_fits(e, i));
     }
 
+    RC_ASSERT(rc_gl_views_agree(e, p));
     RC_ASSERT(rc_gl_vertex_buffers_fit(e, p, first_vertex, vertex_count, instance_count));
 
     // GL takes signed counts. A first instance is not supported yet, so asserted.
@@ -406,14 +462,15 @@ typedef enum rc_gl_load_action {
     RC_GL_LOAD_ACTION_ZERO
 } rc_gl_load_action;
 
-// What a render pass loading texture with load_op does to it first.
-static rc_gl_load_action rc_gl_load_action_for(rc_gfx_texture texture, uint8_t load_op)
+// What a render pass loading what view draws to with load_op does to it first.
+static rc_gl_load_action rc_gl_load_action_for(rc_gfx_texture_view view, uint8_t load_op)
 {
     if (load_op != RC_GFX_LOAD_OP_LOAD) {
         return RC_GL_LOAD_ACTION_CLEAR;
     }
 
-    bool defined = rc_genpool_gl_texture_at_const(&rc_gl_the_backend.textures, texture)->holders != 0;
+    const rc_gl_texture *t = rc_genpool_gl_texture_at_const(&rc_gl_the_backend.textures, view.texture);
+    bool defined = t->holders[view.base_mip_level] != 0;
 
     return defined ? RC_GL_LOAD_ACTION_NONE : RC_GL_LOAD_ACTION_ZERO;
 }
@@ -439,13 +496,6 @@ static void rc_gl_load_depth(const rc_gfx_depth_stencil_attachment *attachment, 
 }
 
 
-// The GL texture to draw to through view, holding its contents already if action keeps them.
-static GLuint rc_gl_attachment_name(rc_gfx_texture_view view, rc_gl_load_action action)
-{
-    return rc_gl_texture_for_drawing(view.texture, view.format, action == RC_GL_LOAD_ACTION_NONE);
-}
-
-
 // Have constant blend factors stand for constant from now on.
 static void rc_gl_set_blend_constant(rc_gfx_color constant)
 {
@@ -464,13 +514,17 @@ static void rc_gl_begin_render_pass(rc_gl_replay *r, const rc_gfx_render_pass_de
     // A texture released, or a surface texture presented, since the pass was recorded
     RC_ASSERT(rc_gl_render_pass_desc_is_valid(desc));
 
-    rc_gl_load_action color_action = rc_gl_load_action_for(color->view.texture, color->load_op);
-    rc_gl_load_action depth_action = has_depth ? rc_gl_load_action_for(depth->view.texture, depth->depth_load_op) : RC_GL_LOAD_ACTION_NONE;
-    GLuint color_name = rc_gl_attachment_name(color->view, color_action);
-    GLuint depth_name = has_depth ? rc_gl_attachment_name(depth->view, depth_action) : 0;
-    rc_vec2i size = rc_gl_view_size(color->view);
+    rc_gl_load_action color_action = rc_gl_load_action_for(color->view, color->load_op);
+    rc_gl_load_action depth_action = has_depth ? rc_gl_load_action_for(depth->view, depth->depth_load_op) : RC_GL_LOAD_ACTION_NONE;
+    rc_gl_image color_image = rc_gl_image_for_drawing(color->view, color->depth_slice, color_action == RC_GL_LOAD_ACTION_NONE);
+    rc_gl_image depth_image = {0};
+    rc_vec3i size = rc_gl_view_size(color->view);
 
-    rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_framebuffer_for(color_name, depth_name));
+    if (has_depth) {
+        depth_image = rc_gl_image_for_drawing(depth->view, 0, depth_action == RC_GL_LOAD_ACTION_NONE);
+    }
+
+    rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_framebuffer_for(color_image, depth_image));
     rc_gl_load_color(color, color_action);
     if (has_depth) {
         rc_gl_load_depth(depth, depth_action);
@@ -545,7 +599,7 @@ static void rc_gl_prepare_textures(rc_gfx_bind_group group)
 
     for (uint32_t i = 0; i < g->binding_count; i++) {
         if (g->bindings[i].type == RC_SHADER_BINDING_TYPE_TEXTURE) {
-            rc_gl_texture_for_reading(g->bindings[i].view.texture, g->bindings[i].view.format);
+            rc_gl_texture_for_reading(g->bindings[i].view);
         }
     }
 }
@@ -612,11 +666,13 @@ static void rc_gl_set_texture_units(rc_gl_replay *r)
         rc_gfx_sampler sampler = unit.sampled ? rc_gl_binding_at(r, unit.sampler).sampler : (rc_gfx_sampler) {0};
 
         // The texture is ready, as rc_gl_prepare_pass saw to it, so this draws nothing
-        GLuint texture_name = rc_gl_texture_for_reading(view.texture, view.format);
+        GLuint texture_name = rc_gl_texture_for_reading(view);
+        GLenum target = rc_gl_target_of(rc_genpool_gl_texture_at_const(&b->textures, view.texture));
         GLuint sampler_name = unit.sampled ? rc_genpool_gl_sampler_get(&b->samplers, sampler).name : 0;
 
         rc_glActiveTexture(GL_TEXTURE0 + i);
-        rc_glBindTexture(GL_TEXTURE_2D, texture_name);
+        rc_glBindTexture(target, texture_name);
+        rc_gl_show_levels(target, view.base_mip_level, view.mip_level_count);
         rc_glBindSampler(i, sampler_name);
     }
 
@@ -674,25 +730,37 @@ static void rc_gl_replay_draw(rc_gl_replay *r, rc_gl_draw draw)
 }
 
 
-// End a render pass: let GL drop the attachments it need not keep, after which they
-// read as zeros again.
+// Let GL drop attachment of the framebuffer bound, which view draws to, so that it reads as zeros
+// again. If other layers or slices share its mip, which is held as one, it is cleared to them.
+static void rc_gl_discard_attachment(GLenum attachment, rc_gfx_texture_view view)
+{
+    rc_gl_texture *t = rc_genpool_gl_texture_at(&rc_gl_the_backend.textures, view.texture);
+
+    if (rc_gl_mip_size(t, view.base_mip_level).z == 1) {
+        rc_glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &attachment);
+        t->holders[view.base_mip_level] = 0;
+    }
+    else if (attachment == GL_DEPTH_ATTACHMENT) {
+        rc_gl_clear_depth(0.0f);
+    }
+    else {
+        rc_gl_clear_color((rc_gfx_color) {0}, view.format);
+    }
+}
+
+
+// End a render pass, discarding the attachments it need not keep.
 static void rc_gl_end_render_pass(const rc_gfx_render_pass_desc *desc)
 {
-    rc_genpool_gl_texture *textures = &rc_gl_the_backend.textures;
+    const rc_gfx_color_attachment *color = &desc->color_attachments[0];
     const rc_gfx_depth_stencil_attachment *depth = &desc->depth_stencil_attachment;
 
-    if (desc->color_attachments[0].store_op == RC_GFX_STORE_OP_DISCARD) {
-        GLenum attachment = GL_COLOR_ATTACHMENT0;
-
-        rc_glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &attachment);
-        rc_genpool_gl_texture_at(textures, desc->color_attachments[0].view.texture)->holders = 0;
+    if (color->store_op == RC_GFX_STORE_OP_DISCARD) {
+        rc_gl_discard_attachment(GL_COLOR_ATTACHMENT0, color->view);
     }
 
     if (!rc_gfx_texture_is_none(depth->view.texture) && depth->depth_store_op == RC_GFX_STORE_OP_DISCARD) {
-        GLenum attachment = GL_DEPTH_ATTACHMENT;
-
-        rc_glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &attachment);
-        rc_genpool_gl_texture_at(textures, depth->view.texture)->holders = 0;
+        rc_gl_discard_attachment(GL_DEPTH_ATTACHMENT, depth->view);
     }
 }
 

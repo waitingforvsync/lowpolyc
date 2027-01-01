@@ -61,19 +61,27 @@ static bool rc_gl_load_all(const rc_gl_context *context)
 }
 
 
-// True if GL allows what gfx.h does and ES 3.0 doesn't promise: its alignment for uniform buffer
-// offsets divides WebGPU's, and its textures can be as big.
-static bool rc_gl_has_our_limits(void)
+// GL's value for limit.
+static GLint rc_gl_limit(GLenum limit)
 {
-    GLint alignment = 0;
-    GLint texture_size = 0;
+    GLint value = 0;
 
-    rc_glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
-    rc_glGetIntegerv(GL_MAX_TEXTURE_SIZE, &texture_size);
+    rc_glGetIntegerv(limit, &value);
+    return value;
+}
 
-    bool aligned = alignment > 0 && RC_GL_UNIFORM_OFFSET_ALIGNMENT % (uint32_t)alignment == 0;
 
-    return aligned && texture_size >= RC_GL_MAX_TEXTURE_SIZE;
+// Check that GL allows what gfx.h does, most of which ES 3.0 doesn't promise: its alignment for
+// uniform buffer offsets divides WebGPU's, and its textures can be as big.
+static void rc_gl_check_limits(void)
+{
+    GLint alignment = rc_gl_limit(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT);
+
+    RC_ASSERT(alignment > 0 && RC_GL_UNIFORM_OFFSET_ALIGNMENT % (uint32_t)alignment == 0);
+    RC_ASSERT(rc_gl_limit(GL_MAX_TEXTURE_SIZE) >= RC_GL_MAX_TEXTURE_SIZE);
+    RC_ASSERT(rc_gl_limit(GL_MAX_CUBE_MAP_TEXTURE_SIZE) >= RC_GL_MAX_TEXTURE_SIZE);
+    RC_ASSERT(rc_gl_limit(GL_MAX_3D_TEXTURE_SIZE) >= RC_GL_MAX_3D_TEXTURE_SIZE);
+    RC_ASSERT(rc_gl_limit(GL_MAX_ARRAY_TEXTURE_LAYERS) >= RC_GL_MAX_ARRAY_LAYERS);
 }
 
 
@@ -95,7 +103,7 @@ static uint32_t rc_gl_max_anisotropy(const rc_gl_context *context)
 // good. We write rows of texels with no gaps, where GL expects them 4-byte aligned by default.
 static void rc_gl_backend_start(rc_gl_context context, rc_gl_window window, rc_vec2i headless_size)
 {
-    RC_ASSERT(rc_gl_has_our_limits());
+    rc_gl_check_limits();
     rc_glDisable(GL_DITHER);
     rc_glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     rc_gl_the_backend = (rc_gl_backend) {
@@ -184,28 +192,59 @@ void rc_gfx_deinit(void)
 
 // ---- framebuffers ----
 
-// A new GL framebuffer drawing to the GL textures color and depth (0 for none).
-static GLuint rc_gl_make_framebuffer(GLuint color, GLuint depth)
+// Attach image, if there is one, to the framebuffer bound for drawing.
+static void rc_gl_attach(GLenum attachment, rc_gl_image image)
+{
+    GLint level = (GLint)image.level;
+
+    if (image.name == 0) {
+        return;
+    }
+
+    switch (image.target) {
+        case GL_TEXTURE_2D:
+            rc_glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D, image.name, level);
+            break;
+
+        case GL_TEXTURE_CUBE_MAP:
+            rc_glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_CUBE_MAP_POSITIVE_X + image.layer, image.name, level);
+            break;
+
+        default:
+            rc_glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, attachment, image.name, level, (GLint)image.layer);
+            break;
+    }
+}
+
+
+GLuint rc_gl_make_framebuffer(rc_gl_image color, rc_gl_image depth)
 {
     GLuint framebuffer = 0;
 
     rc_glGenFramebuffers(1, &framebuffer);
     rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
-    rc_glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
-    rc_glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
+    rc_gl_attach(GL_COLOR_ATTACHMENT0, color);
+    rc_gl_attach(GL_DEPTH_ATTACHMENT, depth);
     RC_ASSERT(rc_glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     return framebuffer;
 }
 
 
-GLuint rc_gl_framebuffer_for(GLuint color, GLuint depth)
+// True if a and b are the same image.
+static bool rc_gl_is_same_image(rc_gl_image a, rc_gl_image b)
+{
+    return a.name == b.name && a.level == b.level && a.layer == b.layer;
+}
+
+
+GLuint rc_gl_framebuffer_for(rc_gl_image color, rc_gl_image depth)
 {
     rc_gl_backend *b = &rc_gl_the_backend;
 
     for (uint32_t i = 0; i < b->framebuffers.num; i++) {
         rc_gl_framebuffer f = rc_array_gl_framebuffer_get(&b->framebuffers, i);
 
-        if (f.color == color && f.depth == depth) {
+        if (rc_gl_is_same_image(f.color, color) && rc_gl_is_same_image(f.depth, depth)) {
             return f.framebuffer;
         }
     }
@@ -225,7 +264,7 @@ void rc_gl_forget_framebuffers_of(GLuint texture)
     while (i < b->framebuffers.num) {
         rc_gl_framebuffer f = rc_array_gl_framebuffer_get(&b->framebuffers, i);
 
-        if (f.color != texture && f.depth != texture) {
+        if (f.color.name != texture && f.depth.name != texture) {
             i++;
             continue;
         }
@@ -450,11 +489,12 @@ rc_gfx_texture rc_gfx_surface_current_texture(void)
 
         rc_gl_texture texture = {
             .storage = s->storage,
-            .size = size,
+            .size = {.x = size.x, .y = size.y, .z = 1},
             .mip_level_count = 1,
             .usage = s->usage,
             .format = s->format,
             .twin = s->twin,
+            .binding_dimension = RC_GFX_TEXTURE_VIEW_DIMENSION_2D,
             .surface = true
         };
 
@@ -616,17 +656,23 @@ bool rc_gfx_init_headless(rc_vec2i size)
     }
 
     rc_gl_backend_start(context, (rc_gl_window) {0}, size);
-    b->stand_in = rc_gl_make_texture(GL_RGBA8, size, 1);
-    b->window_framebuffer = rc_gl_framebuffer_for(b->stand_in, 0);
+    b->stand_in = rc_gl_make_texture(GL_TEXTURE_2D, GL_RGBA8, rc_vec3i_make(size.x, size.y, 1), 1);
+    b->window_framebuffer = rc_gl_framebuffer_for(rc_gl_only_image(b->stand_in), (rc_gl_image) {0});
     return true;
 }
 
 
-// Read row (from GL's row 0, at the bottom) of the RGBA8 framebuffer bound for reading, as wide as
-// image, into image's row at.
-static void rc_gl_read_row(rc_image image, int32_t row, int32_t at)
+// The pixels of the RGBA8 framebuffer bound for reading, size of them, with GL's row 0 first. They
+// are read at once, as each read waits for the GPU, which can be a long wait if other programs are
+// using it too.
+static rc_image rc_gl_read_pixels(rc_vec2i size, rc_arena *arena)
 {
-    rc_glReadPixels(0, row, image.size.x, 1, GL_RGBA, GL_UNSIGNED_BYTE, rc_image_row(image, at).data);
+    rc_image image = rc_image_make_zero(size, RC_PIXEL_FORMAT_RGBA8, arena);
+
+    // GL leaves no gaps between rows
+    RC_ASSERT(image.stride == (uint32_t)size.x * 4);
+    rc_glReadPixels(0, 0, size.x, size.y, GL_RGBA, GL_UNSIGNED_BYTE, image.pixels.data);
+    return image;
 }
 
 
@@ -634,18 +680,19 @@ rc_image rc_gfx_read_surface(rc_arena *arena)
 {
     rc_gl_backend *b = &rc_gl_the_backend;
     rc_gl_texture t = rc_genpool_gl_texture_get(&b->textures, b->surface.current);
-    rc_image image = rc_image_make_zero(t.size, RC_PIXEL_FORMAT_RGBA8, arena);
+    rc_vec2i size = rc_vec2i_make(t.size.x, t.size.y);
 
     RC_ASSERT(t.format != RC_GFX_TEXTURE_FORMAT_RGBA16_FLOAT);
-    if (t.holders == 0) {
-        return image;
+    if (t.holders[0] == 0) {
+        return rc_image_make_zero(size, RC_PIXEL_FORMAT_RGBA8, arena);
     }
 
+    rc_gl_image source = rc_gl_only_image(t.storage.names[rc_gl_holder_of(&t, 0)]);
+
     // GL's row 0 holds WebGPU's top row, as vertex shaders flip y
-    rc_glBindFramebuffer(GL_READ_FRAMEBUFFER, rc_gl_framebuffer_for(t.storage.names[rc_gl_holder_of(&t)], 0));
-    for (int32_t y = 0; y < t.size.y; y++) {
-        rc_gl_read_row(image, y, y);
-    }
+    rc_glBindFramebuffer(GL_READ_FRAMEBUFFER, rc_gl_framebuffer_for(source, (rc_gl_image) {0}));
+
+    rc_image image = rc_gl_read_pixels(size, arena);
 
     // GL holds BGRA as RGBA
     if (rc_gl_format_of(t.format).bgra) {
@@ -659,14 +706,17 @@ rc_image rc_gfx_read_surface(rc_arena *arena)
 rc_image rc_gfx_read_window(rc_arena *arena)
 {
     rc_gl_backend *b = &rc_gl_the_backend;
-    rc_image image = rc_image_make_zero(b->headless_size, RC_PIXEL_FORMAT_RGBA8, arena);
+    rc_arena scratch = b->arena;
 
     RC_ASSERT(b->stand_in);
+    rc_glBindFramebuffer(GL_READ_FRAMEBUFFER, b->window_framebuffer);
+
+    rc_image flipped = rc_gl_read_pixels(b->headless_size, &scratch);
+    rc_image image = rc_image_make_zero(b->headless_size, RC_PIXEL_FORMAT_RGBA8, arena);
 
     // A window's row 0 is at the bottom
-    rc_glBindFramebuffer(GL_READ_FRAMEBUFFER, b->window_framebuffer);
     for (int32_t y = 0; y < image.size.y; y++) {
-        rc_gl_read_row(image, image.size.y - 1 - y, y);
+        rc_memcpy(rc_image_row(image, y).data, rc_image_row(flipped, image.size.y - 1 - y).data, image.stride);
     }
 
     return image;

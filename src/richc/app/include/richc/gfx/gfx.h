@@ -28,7 +28,8 @@
 // have the limits of WebGPU's compatibility mode, which gfx keeps to on every backend, so that a
 // program that runs on one runs on all:
 //
-//   - a texture is at most 4096 texels wide and high (the surface's can be more, if the window is);
+//   - a texture is at most 4096 texels wide and high (the surface's can be more, if the window is),
+//     with at most 256 layers, and a 3D one at most 2048 each way;
 //   - a bind group's views of a texture have the one dimension given when it was made, never
 //     CUBE_ARRAY, and show all its layers;
 //   - one draw's views of the same texture show the same mips;
@@ -325,7 +326,8 @@ typedef struct rc_gfx_texture_desc {
 
     // rc_gfx_texture_view_dimension: the one dimension a bind group's views of the texture may
     // have, as in WebGPU's compatibility mode. 0: the texture's own, or for a 2D one, 2D_ARRAY if
-    // it has more than one layer. So a cube must say CUBE here, and an array of one layer 2D_ARRAY.
+    // it has more than one layer. So a cube must say CUBE here, and be square with 6 layers, and an
+    // array of one layer must say 2D_ARRAY.
     uint8_t texture_binding_view_dimension;
 } rc_gfx_texture_desc;
 
@@ -747,8 +749,9 @@ typedef struct rc_gfx_texel_copy_buffer_layout {
 // Write size texels of data, laid out as layout, into a texture. size is width, height (0: 1), and
 // depth or array layers (0: 1), as in rc_gfx_texture_desc; to write nothing, make no call. The
 // texels are the bytes of the texture's format, whatever they mean, so an sRGB texture takes sRGB
-// values as they are. A DEPTH16_UNORM texture can only be written a whole mip at a time. Like
-// rc_gfx_queue_write_buffer, it is seen by the command buffers submitted after it, not before.
+// values as they are. Each layer of a DEPTH16_UNORM texture's mip that is written must be
+// written whole. Like rc_gfx_queue_write_buffer, it is seen by the command buffers submitted after
+// it, not before.
 void rc_gfx_queue_write_texture(rc_gfx_texel_copy_texture_info destination, rc_view_bytes data,
                                 rc_gfx_texel_copy_buffer_layout layout, rc_vec3i size);
 

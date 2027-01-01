@@ -201,9 +201,31 @@ static uint32_t rc_gl_uniform_min_size(uint32_t min_size)
 // agree on what it is. Its least size is the larger of theirs, and it is filtered if either is.
 static void rc_gl_merge_entry(rc_gl_layout_entry *existing, rc_gl_layout_entry entry)
 {
-    RC_ASSERT(existing->type == entry.type && existing->sample_type == entry.sample_type);
+    RC_ASSERT(existing->type == entry.type && existing->sample_type == entry.sample_type && existing->dimension == entry.dimension);
     existing->min_size = rc_max_u32(existing->min_size, entry.min_size);
     existing->filtered = existing->filtered || entry.filtered;
+}
+
+
+// The rc_gfx_texture_view_dimension of a texture that a shader declares as dimension, an
+// rc_shader_dimension, or NONE for what isn't a texture. GLSL ES has no 1D or cube array ones, so
+// the translator has refused them.
+static uint8_t rc_gl_view_dimension(uint8_t dimension)
+{
+    switch ((rc_shader_dimension)dimension) {
+        case RC_SHADER_DIMENSION_NONE:
+            return RC_GFX_TEXTURE_VIEW_DIMENSION_NONE;
+        case RC_SHADER_DIMENSION_2D:
+            return RC_GFX_TEXTURE_VIEW_DIMENSION_2D;
+        case RC_SHADER_DIMENSION_2D_ARRAY:
+            return RC_GFX_TEXTURE_VIEW_DIMENSION_2D_ARRAY;
+        case RC_SHADER_DIMENSION_3D:
+            return RC_GFX_TEXTURE_VIEW_DIMENSION_3D;
+        case RC_SHADER_DIMENSION_CUBE:
+            return RC_GFX_TEXTURE_VIEW_DIMENSION_CUBE;
+        default:
+            RC_UNREACHABLE();
+    }
 }
 
 
@@ -221,6 +243,7 @@ static void rc_gl_add_binding(rc_gl_layout *layout, rc_shader_binding binding, b
         .binding = binding.binding,
         .type = binding.type,
         .sample_type = binding.sample_type,
+        .dimension = rc_gl_view_dimension(binding.dimension),
         .filtered = filtered
     };
 
@@ -249,13 +272,12 @@ static rc_shader_binding rc_gl_stage_binding(rc_gl_stage stage, uint16_t index)
 }
 
 
-// Add the texture slot of stage names to layout, and the sampler it is read with, if any. Only 2D
-// textures can be bound so far.
+// Add the texture slot of stage names to layout, and the sampler it is read with, if any.
 static void rc_gl_add_texture(rc_gl_layout *layout, rc_gl_stage stage, rc_shader_slot slot)
 {
     rc_shader_binding texture = rc_gl_stage_binding(stage, slot.binding);
 
-    RC_ASSERT(texture.dimension == RC_SHADER_DIMENSION_2D && !texture.multisampled);
+    RC_ASSERT(!texture.multisampled);
     rc_gl_add_binding(layout, texture, slot.sampler != RC_SHADER_NONE);
     if (slot.sampler == RC_SHADER_NONE) {
         return;
@@ -1049,7 +1071,8 @@ static bool rc_gl_can_read(rc_gl_layout_entry layout, uint8_t format)
 }
 
 
-// What a bind group binds for layout's entry, from r: a view of a texture made to be bound, of a
+// What a bind group binds for layout's entry, from r: a view of a texture made to be bound, showing
+// all its layers, in the dimension it was made to be bound with, which is the shader's, and of a
 // format the shader can read as it does.
 static rc_gl_binding rc_gl_texture_binding(rc_gl_layout_entry layout, const rc_gfx_binding_resource *r)
 {
@@ -1057,7 +1080,8 @@ static rc_gl_binding rc_gl_texture_binding(rc_gl_layout_entry layout, const rc_g
     rc_gl_texture t = rc_genpool_gl_texture_get(&rc_gl_the_backend.textures, view.texture);
 
     RC_ASSERT(t.usage & RC_GFX_TEXTURE_USAGE_TEXTURE_BINDING);
-    RC_ASSERT(view.dimension == RC_GFX_TEXTURE_VIEW_DIMENSION_2D && rc_gl_is_view_format_of(view.format, &t));
+    RC_ASSERT(view.dimension == layout.dimension && view.dimension == t.binding_dimension);
+    RC_ASSERT(view.array_layer_count == rc_gl_layer_count(&t) && rc_gl_is_view_format_of(view.format, &t));
     RC_ASSERT(rc_gl_can_read(layout, view.format));
     return (rc_gl_binding) {.type = layout.type, .view = view};
 }

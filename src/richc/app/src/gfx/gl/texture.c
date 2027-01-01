@@ -11,20 +11,67 @@
 
 // ---- GL textures ----
 
-GLuint rc_gl_make_texture(GLenum internal_format, rc_vec2i size, uint32_t levels)
+// True if target's images are its layers or slices, which GL's 3D functions take. A cube's are six
+// 2D targets, one for each face.
+static bool rc_gl_is_layered(GLenum target)
+{
+    return target == GL_TEXTURE_2D_ARRAY || target == GL_TEXTURE_3D;
+}
+
+
+GLuint rc_gl_make_texture(GLenum target, GLenum internal_format, rc_vec3i size, uint32_t levels)
 {
     GLuint texture = 0;
 
     rc_glGenTextures(1, &texture);
-    rc_glBindTexture(GL_TEXTURE_2D, texture);
-    rc_glTexStorage2D(GL_TEXTURE_2D, (GLsizei)levels, internal_format, size.x, size.y);
+    rc_glBindTexture(target, texture);
+    if (rc_gl_is_layered(target)) {
+        rc_glTexStorage3D(target, (GLsizei)levels, internal_format, size.x, size.y, size.z);
+    }
+    else {
+        rc_glTexStorage2D(target, (GLsizei)levels, internal_format, size.x, size.y);
+    }
 
     // For shaders that read it without a sampler: integers and 32-bit floats read as zeros with
     // any other filter, GL's default included
-    rc_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
-    rc_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    rc_glBindTexture(GL_TEXTURE_2D, 0);
+    rc_glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+    rc_glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    rc_glBindTexture(target, 0);
     return texture;
+}
+
+
+void rc_gl_show_levels(GLenum target, uint32_t base, uint32_t count)
+{
+    rc_glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, (GLint)base);
+    rc_glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, (GLint)(base + count - 1));
+}
+
+
+GLenum rc_gl_target_of(const rc_gl_texture *t)
+{
+    switch ((rc_gfx_texture_view_dimension)t->binding_dimension) {
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_2D:
+            return GL_TEXTURE_2D;
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_2D_ARRAY:
+            return GL_TEXTURE_2D_ARRAY;
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_CUBE:
+            return GL_TEXTURE_CUBE_MAP;
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_3D:
+            return GL_TEXTURE_3D;
+        default:
+            RC_UNREACHABLE();
+    }
+}
+
+
+rc_vec3i rc_gl_mip_size(const rc_gl_texture *t, uint32_t level)
+{
+    return (rc_vec3i) {
+        .x = rc_max_i32(t->size.x >> level, 1),
+        .y = rc_max_i32(t->size.y >> level, 1),
+        .z = rc_gl_is_volume(t) ? rc_max_i32(t->size.z >> level, 1) : t->size.z
+    };
 }
 
 
@@ -60,19 +107,30 @@ typedef struct rc_gl_texels {
     uint32_t stride;
 } rc_gl_texels;
 
-// Part of a texture.
+// Part of an image.
 typedef struct rc_gl_region {
     rc_vec2i origin;
     rc_vec2i size;
 } rc_gl_region;
 
-// Write region of the GL texture bound to GL_TEXTURE_2D, of format f, from texels packed with no
-// gaps between its rows.
-static void rc_gl_write_packed(rc_gl_format f, rc_gl_region region, const uint8_t *texels)
+// Write region of image, of format f, whose GL texture is bound, from texels packed with no gaps
+// between its rows.
+static void rc_gl_write_packed(rc_gl_image image, rc_gl_format f, rc_gl_region region, const uint8_t *texels)
 {
+    GLint level = (GLint)image.level;
+    GLint layer = (GLint)image.layer;
     rc_vec2i origin = region.origin;
+    rc_vec2i size = region.size;
 
-    rc_glTexSubImage2D(GL_TEXTURE_2D, 0, origin.x, origin.y, region.size.x, region.size.y, f.format, f.type, texels);
+    if (rc_gl_is_layered(image.target)) {
+        rc_glTexSubImage3D(image.target, level, origin.x, origin.y, layer, size.x, size.y, 1, f.format, f.type, texels);
+    }
+    else {
+        bool cube = image.target == GL_TEXTURE_CUBE_MAP;
+        GLenum target = cube ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + image.layer : image.target;
+
+        rc_glTexSubImage2D(target, level, origin.x, origin.y, size.x, size.y, f.format, f.type, texels);
+    }
 }
 
 
@@ -89,9 +147,9 @@ static void rc_gl_pack_rows(rc_gl_format f, rc_gl_texels texels, uint32_t first,
 }
 
 
-// Write region of the GL texture bound to GL_TEXTURE_2D, of format f, from texels, a block of rows
-// at a time, each packed in scratch memory first (or left as zeros, if texels has no data).
-static void rc_gl_write_in_blocks(rc_gl_format f, rc_gl_region region, rc_gl_texels texels)
+// Write region of image, of format f, whose GL texture is bound, from texels, a block of rows at a
+// time, each packed in scratch memory first (or left as zeros, if texels has no data).
+static void rc_gl_write_in_blocks(rc_gl_image image, rc_gl_format f, rc_gl_region region, rc_gl_texels texels)
 {
     rc_arena scratch = rc_gl_the_backend.arena;
     uint32_t row_size = (uint32_t)region.size.x * f.texel_size;
@@ -110,26 +168,26 @@ static void rc_gl_write_in_blocks(rc_gl_format f, rc_gl_region region, rc_gl_tex
             rc_gl_pack_rows(f, texels, first, count, row_size, block);
         }
 
-        rc_gl_write_packed(f, part, block);
+        rc_gl_write_packed(image, f, part, block);
     }
 }
 
 
-// Write region of the GL texture name, of format f, from texels.
-static void rc_gl_write_texels(GLuint name, rc_gl_format f, rc_gl_region region, rc_gl_texels texels)
+// Write region of image, of format f, from texels.
+static void rc_gl_write_texels(rc_gl_image image, rc_gl_format f, rc_gl_region region, rc_gl_texels texels)
 {
     uint32_t row_size = (uint32_t)region.size.x * f.texel_size;
     bool packed = texels.data && texels.stride == row_size;
 
-    rc_glBindTexture(GL_TEXTURE_2D, name);
+    rc_glBindTexture(image.target, image.name);
     if (packed && !f.bgra) {
-        rc_gl_write_packed(f, region, texels.data);
+        rc_gl_write_packed(image, f, region, texels.data);
     }
     else {
-        rc_gl_write_in_blocks(f, region, texels);
+        rc_gl_write_in_blocks(image, f, region, texels);
     }
 
-    rc_glBindTexture(GL_TEXTURE_2D, 0);
+    rc_glBindTexture(image.target, 0);
 }
 
 
@@ -142,13 +200,13 @@ static uint8_t rc_gl_holder_bit(rc_gl_encoding encoding)
 }
 
 
-rc_gl_encoding rc_gl_holder_of(const rc_gl_texture *t)
+rc_gl_encoding rc_gl_holder_of(const rc_gl_texture *t, uint32_t level)
 {
     rc_gl_encoding own = rc_gl_encoding_of(t->format);
     rc_gl_encoding other = own == RC_GL_ENCODING_PLAIN ? RC_GL_ENCODING_SRGB : RC_GL_ENCODING_PLAIN;
 
-    RC_ASSERT(t->holders != 0);
-    return (t->holders & rc_gl_holder_bit(own)) ? own : other;
+    RC_ASSERT(t->holders[level] != 0);
+    return (t->holders[level] & rc_gl_holder_bit(own)) ? own : other;
 }
 
 
@@ -157,106 +215,235 @@ static GLuint rc_gl_name_for(rc_gl_texture *t, rc_gl_encoding encoding)
 {
     if (!t->storage.names[encoding]) {
         uint8_t format = encoding == rc_gl_encoding_of(t->format) ? t->format : t->twin;
+        GLenum internal_format = rc_gl_format_of(format).internal_format;
 
-        t->storage.names[encoding] = rc_gl_make_texture(rc_gl_format_of(format).internal_format, t->size, t->mip_level_count);
+        t->storage.names[encoding] = rc_gl_make_texture(rc_gl_target_of(t), internal_format, t->size, t->mip_level_count);
     }
 
     return t->storage.names[encoding];
 }
 
 
-// Give t's GL texture for encoding the contents too, from the one holding them.
-static void rc_gl_copy_contents(rc_gl_texture *t, rc_gl_encoding encoding)
+// The image at level and layer (or slice) of t's GL texture for encoding.
+static rc_gl_image rc_gl_image_of(rc_gl_texture *t, rc_gl_encoding encoding, uint32_t level, uint32_t layer)
 {
-    rc_gl_encoding holder = rc_gl_holder_of(t);
+    return (rc_gl_image) {.name = rc_gl_name_for(t, encoding), .target = rc_gl_target_of(t), .level = level, .layer = layer};
+}
+
+
+// Copy the image source, of size texels, to the 2D GL texture flat, which has the same format and
+// one mip.
+static void rc_gl_flatten(rc_gl_image source, GLuint flat, rc_vec3i size)
+{
+    GLuint framebuffer = rc_gl_make_framebuffer(source, (rc_gl_image) {0});
+
+    rc_glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+    rc_glBindTexture(GL_TEXTURE_2D, flat);
+    rc_glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, size.x, size.y);
+    rc_glBindTexture(GL_TEXTURE_2D, 0);
+    rc_glDeleteFramebuffers(1, &framebuffer);
+}
+
+
+// Give t's GL texture for encoding the contents of mip level too, from the one holding them. The
+// framebuffers are deleted once used, as keeping two for every layer of a deep texture would slow
+// down each search for a render pass's.
+static void rc_gl_copy_contents(rc_gl_texture *t, rc_gl_encoding encoding, uint32_t level)
+{
+    rc_gl_encoding holder = rc_gl_holder_of(t, level);
     rc_gl_conversion conversion = {
         .srgb_source = holder == RC_GL_ENCODING_SRGB,
         .srgb_target = encoding == RC_GL_ENCODING_SRGB
     };
+    rc_vec3i size = rc_gl_mip_size(t, level);
 
-    rc_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, rc_gl_framebuffer_for(rc_gl_name_for(t, encoding), 0));
-    rc_gl_convert(t->storage.names[holder], t->size, conversion);
-    t->holders |= rc_gl_holder_bit(encoding);
+    // A conversion draw reads a 2D texture, so the layers of any other go by way of one
+    bool flattened = rc_gl_target_of(t) != GL_TEXTURE_2D;
+    GLenum internal_format = conversion.srgb_source ? GL_SRGB8_ALPHA8 : GL_RGBA8;
+    GLuint source = flattened ? rc_gl_make_texture(GL_TEXTURE_2D, internal_format, size, 1) : t->storage.names[holder];
+    uint32_t source_level = flattened ? 0 : level;
+
+    for (uint32_t layer = 0; layer < (uint32_t)size.z; layer++) {
+        if (flattened) {
+            rc_gl_flatten(rc_gl_image_of(t, holder, level, layer), source, size);
+        }
+
+        GLuint framebuffer = rc_gl_make_framebuffer(rc_gl_image_of(t, encoding, level, layer), (rc_gl_image) {0});
+
+        rc_gl_convert(source, source_level, rc_vec2i_make(size.x, size.y), conversion);
+        rc_glDeleteFramebuffers(1, &framebuffer);
+    }
+
+    if (flattened) {
+        rc_glDeleteTextures(1, &source);
+    }
+
+    t->holders[level] |= rc_gl_holder_bit(encoding);
 }
 
 
-// Give t's GL texture for encoding zeros, as t's contents are undefined.
-static void rc_gl_fill_texture_with_zeros(rc_gl_texture *t, rc_gl_encoding encoding)
+// Give mip level of t's GL texture for encoding zeros, as its contents are undefined.
+static void rc_gl_fill_mip_with_zeros(rc_gl_texture *t, rc_gl_encoding encoding, uint32_t level)
 {
-    rc_gl_region whole = {.size = t->size};
+    rc_vec3i size = rc_gl_mip_size(t, level);
+    rc_gl_region whole = {.size = {.x = size.x, .y = size.y}};
 
-    rc_gl_write_texels(rc_gl_name_for(t, encoding), rc_gl_format_of(t->format), whole, (rc_gl_texels) {0});
-    t->holders = rc_gl_holder_bit(encoding);
+    for (uint32_t layer = 0; layer < (uint32_t)size.z; layer++) {
+        rc_gl_write_texels(rc_gl_image_of(t, encoding, level, layer), rc_gl_format_of(t->format), whole, (rc_gl_texels) {0});
+    }
+
+    t->holders[level] = rc_gl_holder_bit(encoding);
 }
 
 
-// Give t's GL texture for encoding the contents, if it doesn't have them, which are zeros if
-// nothing has defined them.
-static void rc_gl_have_contents(rc_gl_texture *t, rc_gl_encoding encoding)
+// Give t's GL texture for encoding the contents of mip level, if it doesn't have them, which are
+// zeros if nothing has defined them.
+static void rc_gl_have_contents(rc_gl_texture *t, rc_gl_encoding encoding, uint32_t level)
 {
-    if (t->holders == 0) {
-        rc_gl_fill_texture_with_zeros(t, encoding);
+    if (t->holders[level] == 0) {
+        rc_gl_fill_mip_with_zeros(t, encoding, level);
     }
-    else if (!(t->holders & rc_gl_holder_bit(encoding))) {
-        rc_gl_copy_contents(t, encoding);
+    else if (!(t->holders[level] & rc_gl_holder_bit(encoding))) {
+        rc_gl_copy_contents(t, encoding, level);
     }
 }
 
 
-GLuint rc_gl_texture_for_drawing(rc_gfx_texture texture, uint8_t view_format, bool keep)
+rc_gl_image rc_gl_image_for_drawing(rc_gfx_texture_view view, uint32_t depth_slice, bool keep)
 {
-    rc_gl_texture *t = rc_genpool_gl_texture_at(&rc_gl_the_backend.textures, texture);
-    rc_gl_encoding encoding = rc_gl_encoding_of(view_format);
+    rc_gl_texture *t = rc_genpool_gl_texture_at(&rc_gl_the_backend.textures, view.texture);
+    rc_gl_encoding encoding = rc_gl_encoding_of(view.format);
+    uint32_t level = view.base_mip_level;
 
-    if (keep) {
-        rc_gl_have_contents(t, encoding);
+    if (keep || rc_gl_mip_size(t, level).z > 1) {
+        rc_gl_have_contents(t, encoding, level);
     }
 
-    t->holders = rc_gl_holder_bit(encoding);
+    t->holders[level] = rc_gl_holder_bit(encoding);
+    return rc_gl_image_of(t, encoding, level, view.base_array_layer + depth_slice);
+}
+
+
+GLuint rc_gl_texture_for_reading(rc_gfx_texture_view view)
+{
+    rc_gl_texture *t = rc_genpool_gl_texture_at(&rc_gl_the_backend.textures, view.texture);
+    rc_gl_encoding encoding = rc_gl_encoding_of(view.format);
+
+    for (uint32_t i = 0; i < view.mip_level_count; i++) {
+        rc_gl_have_contents(t, encoding, view.base_mip_level + i);
+    }
+
     return rc_gl_name_for(t, encoding);
 }
 
 
-GLuint rc_gl_texture_for_reading(rc_gfx_texture texture, uint8_t view_format)
-{
-    rc_gl_texture *t = rc_genpool_gl_texture_at(&rc_gl_the_backend.textures, texture);
-    rc_gl_encoding encoding = rc_gl_encoding_of(view_format);
-
-    rc_gl_have_contents(t, encoding);
-    return rc_gl_name_for(t, encoding);
-}
-
-
-// The GL texture of t to write part or all (whole) of, which holds the contents from then on. A
-// write of part of it keeps the rest.
-static GLuint rc_gl_texture_for_writing(rc_gl_texture *t, bool whole)
+// The encoding of the GL texture of t to write part or all (whole) of mip level of, which holds its
+// contents from then on. A write of part of it keeps the rest.
+static rc_gl_encoding rc_gl_encoding_for_writing(rc_gl_texture *t, uint32_t level, bool whole)
 {
     // Texels are bytes to a write, so it goes to whichever GL texture has the rest
-    rc_gl_encoding encoding = t->holders ? rc_gl_holder_of(t) : rc_gl_encoding_of(t->format);
+    rc_gl_encoding encoding = t->holders[level] ? rc_gl_holder_of(t, level) : rc_gl_encoding_of(t->format);
 
     if (!whole) {
-        rc_gl_have_contents(t, encoding);
+        rc_gl_have_contents(t, encoding, level);
     }
 
-    t->holders = rc_gl_holder_bit(encoding);
-    return rc_gl_name_for(t, encoding);
+    t->holders[level] = rc_gl_holder_bit(encoding);
+    return encoding;
 }
 
 
 // ---- textures ----
 
-// Check that desc describes a texture we can make: 2D ones, of one mip and one layer, so far.
+// The size desc gives a texture, with what it leaves out as 1.
+static rc_vec3i rc_gl_size_of(const rc_gfx_texture_desc *desc)
+{
+    return (rc_vec3i) {
+        .x = desc->size.x,
+        .y = desc->size.y ? desc->size.y : 1,
+        .z = desc->size.z ? desc->size.z : 1
+    };
+}
+
+
+// A texture's own rc_gfx_texture_view_dimension, which views have unless they say: that of a 3D one
+// if volume, or else of a 2D one of layers layers.
+static uint8_t rc_gl_own_dimension(bool volume, int32_t layers)
+{
+    if (volume) {
+        return RC_GFX_TEXTURE_VIEW_DIMENSION_3D;
+    }
+
+    return layers > 1 ? RC_GFX_TEXTURE_VIEW_DIMENSION_2D_ARRAY : RC_GFX_TEXTURE_VIEW_DIMENSION_2D;
+}
+
+
+// The rc_gfx_texture_view_dimension bind groups' views have of the texture desc describes.
+static uint8_t rc_gl_binding_dimension_of(const rc_gfx_texture_desc *desc)
+{
+    uint8_t own = rc_gl_own_dimension(desc->dimension == RC_GFX_TEXTURE_DIMENSION_3D, desc->size.z);
+
+    return desc->texture_binding_view_dimension ? desc->texture_binding_view_dimension : own;
+}
+
+
+// Check that a texture with desc's dimension, which can't be 1D on GL, can be size, and have
+// desc's mips.
+static void rc_gl_check_texture_size(const rc_gfx_texture_desc *desc, rc_vec3i size)
+{
+    bool volume = desc->dimension == RC_GFX_TEXTURE_DIMENSION_3D;
+    int32_t max_side = volume ? RC_GL_MAX_3D_TEXTURE_SIZE : RC_GL_MAX_TEXTURE_SIZE;
+    int32_t max_depth = volume ? RC_GL_MAX_3D_TEXTURE_SIZE : RC_GL_MAX_ARRAY_LAYERS;
+    int32_t longest = rc_max_i32(rc_max_i32(size.x, size.y), volume ? size.z : 1);
+
+    RC_ASSERT(volume || desc->dimension == RC_GFX_TEXTURE_DIMENSION_NONE || desc->dimension == RC_GFX_TEXTURE_DIMENSION_2D);
+    RC_ASSERT(size.x > 0 && size.x <= max_side);
+    RC_ASSERT(size.y > 0 && size.y <= max_side);
+    RC_ASSERT(size.z > 0 && size.z <= max_depth);
+
+    // Each mip is half the last, until the longest side is 1
+    RC_ASSERT(desc->mip_level_count <= 32 - rc_clz_u32((uint32_t)longest));
+}
+
+
+// Check that bind groups can have views of binding, an rc_gfx_texture_view_dimension, of a texture
+// of desc's dimension and size.
+static void rc_gl_check_binding_dimension(const rc_gfx_texture_desc *desc, rc_vec3i size, uint8_t binding)
+{
+    bool volume = desc->dimension == RC_GFX_TEXTURE_DIMENSION_3D;
+
+    switch ((rc_gfx_texture_view_dimension)binding) {
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_2D:
+            RC_ASSERT(!volume && size.z == 1);
+            break;
+
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_2D_ARRAY:
+            RC_ASSERT(!volume);
+            break;
+
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_CUBE:
+            RC_ASSERT(!volume && size.z == 6 && size.x == size.y);
+            break;
+
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_3D:
+            RC_ASSERT(volume);
+            break;
+
+        default:
+            RC_UNREACHABLE();
+    }
+}
+
+
+// Check that desc describes a texture we can make.
 static void rc_gl_check_texture_desc(const rc_gfx_texture_desc *desc)
 {
-    uint8_t binding = desc->texture_binding_view_dimension;
+    rc_vec3i size = rc_gl_size_of(desc);
 
-    RC_ASSERT(desc->dimension == RC_GFX_TEXTURE_DIMENSION_NONE || desc->dimension == RC_GFX_TEXTURE_DIMENSION_2D);
-    RC_ASSERT(binding == RC_GFX_TEXTURE_VIEW_DIMENSION_NONE || binding == RC_GFX_TEXTURE_VIEW_DIMENSION_2D);
-    RC_ASSERT(desc->size.x > 0 && desc->size.x <= RC_GL_MAX_TEXTURE_SIZE);
-    RC_ASSERT(desc->size.y >= 0 && desc->size.y <= RC_GL_MAX_TEXTURE_SIZE);
-    RC_ASSERT(desc->size.z >= 0 && desc->size.z <= 1);
-    RC_ASSERT(desc->mip_level_count <= 1);
+    rc_gl_check_texture_size(desc, size);
+    rc_gl_check_binding_dimension(desc, size, rc_gl_binding_dimension_of(desc));
     RC_ASSERT(rc_gl_format_of(desc->format).texel_size > 0);
+    RC_ASSERT(desc->dimension != RC_GFX_TEXTURE_DIMENSION_3D || !rc_gl_is_depth_format(desc->format));
 
     RC_ASSERT(desc->usage != 0 && (desc->usage & ~(uint32_t)RC_GL_TEXTURE_USAGES) == 0);
     if (desc->usage & RC_GFX_TEXTURE_USAGE_RENDER_ATTACHMENT) {
@@ -274,11 +461,12 @@ rc_gfx_texture rc_gfx_texture_make(const rc_gfx_texture_desc *desc)
     rc_gl_check_texture_desc(desc);
 
     rc_gl_texture texture = {
-        .size = {.x = desc->size.x, .y = rc_max_i32(desc->size.y, 1)},
-        .mip_level_count = 1,
+        .size = rc_gl_size_of(desc),
+        .mip_level_count = rc_max_u32(desc->mip_level_count, 1),
         .usage = desc->usage,
         .format = desc->format,
-        .twin = rc_gl_twin_among(desc->format, desc->view_formats)
+        .twin = rc_gl_twin_among(desc->format, desc->view_formats),
+        .binding_dimension = rc_gl_binding_dimension_of(desc)
     };
 
     return rc_genpool_gl_texture_add(&b->textures, texture, &b->arena);
@@ -297,30 +485,73 @@ void rc_gfx_texture_release(rc_gfx_texture texture)
 }
 
 
-// Check that desc is a view of the one mip and layer textures have so far.
-static void rc_gl_check_view_desc(const rc_gfx_texture_view_desc *desc)
+// How many array layers a view of t has from layer base, if it is of dimension, an
+// rc_gfx_texture_view_dimension, and doesn't say.
+static uint32_t rc_gl_default_layer_count(const rc_gl_texture *t, uint8_t dimension, uint32_t base)
 {
-    RC_ASSERT(desc->dimension == RC_GFX_TEXTURE_VIEW_DIMENSION_NONE || desc->dimension == RC_GFX_TEXTURE_VIEW_DIMENSION_2D);
-    RC_ASSERT(desc->base_mip_level == 0 && desc->mip_level_count <= 1);
-    RC_ASSERT(desc->base_array_layer == 0 && desc->array_layer_count <= 1);
+    switch ((rc_gfx_texture_view_dimension)dimension) {
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_2D_ARRAY:
+            return rc_gl_layer_count(t) - base;
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_CUBE:
+            return 6;
+        default:
+            return 1;
+    }
+}
+
+
+// Check that view shows mips and layers that t has, as a dimension they can be seen as. Cube arrays
+// can't be, as in WebGPU's compatibility mode, nor 1D textures, as there are none on GL.
+static void rc_gl_check_view(const rc_gl_texture *t, rc_gfx_texture_view view)
+{
+    bool volume = rc_gl_is_volume(t);
+    uint32_t layers = rc_gl_layer_count(t);
+
+    RC_ASSERT(view.base_mip_level < t->mip_level_count && view.mip_level_count <= t->mip_level_count - view.base_mip_level);
+    RC_ASSERT(view.base_array_layer < layers && view.array_layer_count <= layers - view.base_array_layer);
+    switch ((rc_gfx_texture_view_dimension)view.dimension) {
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_2D:
+            RC_ASSERT(!volume && view.array_layer_count == 1);
+            break;
+
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_2D_ARRAY:
+            RC_ASSERT(!volume);
+            break;
+
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_CUBE:
+            RC_ASSERT(!volume && view.array_layer_count == 6 && t->size.x == t->size.y);
+            break;
+
+        case RC_GFX_TEXTURE_VIEW_DIMENSION_3D:
+            RC_ASSERT(volume && view.array_layer_count == 1);
+            break;
+
+        default:
+            RC_UNREACHABLE();
+    }
 }
 
 
 rc_gfx_texture_view rc_gfx_texture_view_make(rc_gfx_texture texture, const rc_gfx_texture_view_desc *desc)
 {
-    rc_gl_texture t = rc_genpool_gl_texture_get(&rc_gl_the_backend.textures, texture);
+    const rc_gl_texture *t = rc_genpool_gl_texture_at_const(&rc_gl_the_backend.textures, texture);
     rc_gfx_texture_view_desc d = desc ? *desc : (rc_gfx_texture_view_desc) {0};
-    uint8_t format = d.format ? d.format : t.format;
-
-    RC_ASSERT(rc_gl_is_view_format_of(format, &t));
-    rc_gl_check_view_desc(&d);
-    return (rc_gfx_texture_view) {
+    uint8_t own_dimension = rc_gl_own_dimension(rc_gl_is_volume(t), t->size.z);
+    uint8_t dimension = d.dimension ? d.dimension : own_dimension;
+    uint32_t rest_of_layers = rc_gl_default_layer_count(t, dimension, d.base_array_layer);
+    rc_gfx_texture_view view = {
         .texture = texture,
-        .format = format,
-        .dimension = RC_GFX_TEXTURE_VIEW_DIMENSION_2D,
-        .mip_level_count = 1,
-        .array_layer_count = 1
+        .format = d.format ? d.format : t->format,
+        .dimension = dimension,
+        .base_mip_level = d.base_mip_level,
+        .mip_level_count = d.mip_level_count ? d.mip_level_count : t->mip_level_count - d.base_mip_level,
+        .base_array_layer = d.base_array_layer,
+        .array_layer_count = d.array_layer_count ? d.array_layer_count : rest_of_layers
     };
+
+    RC_ASSERT(rc_gl_is_view_format_of(view.format, t));
+    rc_gl_check_view(t, view);
+    return view;
 }
 
 
@@ -434,37 +665,47 @@ void rc_gfx_sampler_release(rc_gfx_sampler sampler)
 // ---- the queue's writes ----
 
 // True if layout describes size texels, row_size bytes a row, that lie within data_size bytes.
-static bool rc_gl_layout_fits(rc_gfx_texel_copy_buffer_layout layout, rc_vec2i size, uint64_t row_size, uint32_t data_size)
+static bool rc_gl_layout_fits(rc_gfx_texel_copy_buffer_layout layout, rc_vec3i size, uint64_t row_size, uint32_t data_size)
 {
-    uint32_t rows = (uint32_t)size.y;
+    uint64_t rows = (uint64_t)size.y;
+    uint64_t layers = (uint64_t)size.z;
 
     // Either may be left out where it makes no difference
-    if (layout.bytes_per_row < row_size && (layout.bytes_per_row != 0 || rows > 1)) {
+    if (layout.bytes_per_row < row_size && (layout.bytes_per_row != 0 || rows > 1 || layers > 1)) {
         return false;
     }
 
-    if (layout.rows_per_image != 0 && layout.rows_per_image < rows) {
+    if (layout.rows_per_image < rows && (layout.rows_per_image != 0 || layers > 1)) {
         return false;
     }
 
-    return layout.offset + (uint64_t)layout.bytes_per_row * (rows - 1) + row_size <= data_size;
+    // Checked first, as what follows could overflow if a layer alone were bigger than the data
+    uint64_t layer_size = (uint64_t)layout.bytes_per_row * layout.rows_per_image;
+
+    if (layers > 1 && layer_size > data_size) {
+        return false;
+    }
+
+    return layout.offset + layer_size * (layers - 1) + layout.bytes_per_row * (rows - 1) + row_size <= data_size;
 }
 
 
 // Check that size texels can be written to t at destination.
 static void rc_gl_check_write(const rc_gl_texture *t, const rc_gfx_texel_copy_texture_info *destination, rc_vec3i size)
 {
-    rc_vec3i origin = destination->origin;
-    bool whole = size.x == t->size.x && size.y == t->size.y;
-
     RC_ASSERT(t->usage & RC_GFX_TEXTURE_USAGE_COPY_DST);
     RC_ASSERT(rc_gl_format_of(t->format).writable);
     RC_ASSERT(destination->mip_level < t->mip_level_count);
-    RC_ASSERT(origin.x >= 0 && origin.y >= 0 && origin.z == 0);
-    RC_ASSERT(size.x > 0 && size.y > 0 && size.z == 1);
-    RC_ASSERT(size.x <= t->size.x - origin.x && size.y <= t->size.y - origin.y);
 
-    // As in WebGPU, depth only a whole mip at a time
+    rc_vec3i origin = destination->origin;
+    rc_vec3i mip = rc_gl_mip_size(t, destination->mip_level);
+    bool whole = size.x == mip.x && size.y == mip.y;
+
+    RC_ASSERT(origin.x >= 0 && origin.y >= 0 && origin.z >= 0);
+    RC_ASSERT(size.x > 0 && size.y > 0 && size.z > 0);
+    RC_ASSERT(size.x <= mip.x - origin.x && size.y <= mip.y - origin.y && size.z <= mip.z - origin.z);
+
+    // Each layer of depth is written whole
     RC_ASSERT(whole || !rc_gl_is_depth_format(t->format));
 }
 
@@ -475,22 +716,27 @@ void rc_gfx_queue_write_texture(rc_gfx_texel_copy_texture_info destination, rc_v
     rc_gl_texture *t = rc_genpool_gl_texture_at(&rc_gl_the_backend.textures, destination.texture);
     rc_gl_format f = rc_gl_format_of(t->format);
     rc_vec3i extent = {.x = size.x, .y = size.y ? size.y : 1, .z = size.z ? size.z : 1};
+    uint32_t row_size = (uint32_t)extent.x * f.texel_size;
+    uint32_t level = destination.mip_level;
 
     rc_gl_check_write(t, &destination, extent);
+    RC_ASSERT(data.data && rc_gl_layout_fits(layout, extent, row_size, data.num));
 
+    // Command buffers replay at submit, so those submitted before this saw the old texels, and
+    // those after see the new
+    bool whole = rc_vec3i_is_equal(extent, rc_gl_mip_size(t, level));
+    rc_gl_encoding encoding = rc_gl_encoding_for_writing(t, level, whole);
     rc_gl_region region = {
         .origin = {.x = destination.origin.x, .y = destination.origin.y},
         .size = {.x = extent.x, .y = extent.y}
     };
-    uint32_t row_size = (uint32_t)extent.x * f.texel_size;
-    bool whole = rc_vec2i_is_equal(region.size, t->size);
 
-    RC_ASSERT(data.data && rc_gl_layout_fits(layout, region.size, row_size, data.num));
+    for (uint32_t i = 0; i < (uint32_t)extent.z; i++) {
+        size_t start = layout.offset + (size_t)i * layout.rows_per_image * layout.bytes_per_row;
 
-    // One row's stride makes no difference, so it counts as packed
-    rc_gl_texels texels = {.data = data.data + layout.offset, .stride = extent.y > 1 ? layout.bytes_per_row : row_size};
+        // One row's stride makes no difference, so it counts as packed
+        rc_gl_texels texels = {.data = data.data + start, .stride = extent.y > 1 ? layout.bytes_per_row : row_size};
 
-    // Command buffers replay at submit, so those submitted before this saw the old texels, and
-    // those after see the new
-    rc_gl_write_texels(rc_gl_texture_for_writing(t, whole), f, region, texels);
+        rc_gl_write_texels(rc_gl_image_of(t, encoding, level, (uint32_t)destination.origin.z + i), f, region, texels);
+    }
 }

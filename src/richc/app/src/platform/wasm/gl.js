@@ -242,6 +242,9 @@ export function createGl(canvas) {
             gl.colorMask(red !== 0, green !== 0, blue !== 0, alpha !== 0);
         },
         glCompileShader: (shader) => gl.compileShader(objectOf(shader)),
+        glCopyTexSubImage2D: (target, level, x, y, sourceX, sourceY, width, height) => {
+            gl.copyTexSubImage2D(target, level, x, y, sourceX, sourceY, width, height);
+        },
         glCreateProgram: () => nameOf(gl.createProgram()),
         glCreateShader: (type) => nameOf(gl.createShader(type)),
         glCullFace: (mode) => gl.cullFace(mode),
@@ -265,6 +268,9 @@ export function createGl(canvas) {
         glEnableVertexAttribArray: (index) => gl.enableVertexAttribArray(index),
         glFramebufferTexture2D: (target, attachment, textarget, texture, level) => {
             gl.framebufferTexture2D(target, attachment, textarget, objectOf(texture), level);
+        },
+        glFramebufferTextureLayer: (target, attachment, texture, level, layer) => {
+            gl.framebufferTextureLayer(target, attachment, objectOf(texture), level, layer);
         },
         glFrontFace: (mode) => gl.frontFace(mode),
         glGenBuffers: (count, buffers) => generate(count, buffers, () => gl.createBuffer()),
@@ -328,9 +334,17 @@ export function createGl(canvas) {
         glTexStorage2D: (target, levels, internalFormat, width, height) => {
             gl.texStorage2D(target, levels, internalFormat, width, height);
         },
+        glTexStorage3D: (target, levels, internalFormat, width, height, depth) => {
+            gl.texStorage3D(target, levels, internalFormat, width, height, depth);
+        },
         glTexSubImage2D: (target, level, x, y, width, height, format, type, pixels) => {
             // Rows have no gaps, as the backend sets GL_UNPACK_ALIGNMENT to 1
             gl.texSubImage2D(target, level, x, y, width, height, format, type, texelsAt(pixels, width, height, format, type));
+        },
+        glTexSubImage3D: (target, level, x, y, z, width, height, depth, format, type, pixels) => {
+            const texels = texelsAt(pixels, width, height * depth, format, type);
+
+            gl.texSubImage3D(target, level, x, y, z, width, height, depth, format, type, texels);
         },
         glUniform1i: (location, value) => {
             // As in GL, setting -1, a uniform the program doesn't have, does nothing
