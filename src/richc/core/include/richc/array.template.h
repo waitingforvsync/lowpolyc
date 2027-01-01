@@ -6,7 +6,8 @@
 //
 //   RC_ARRAY_TYPE          the element type (required)
 //   RC_ARRAY_NAME          the name suffix; defaults to RC_ARRAY_TYPE, which must then be one
-//                          identifier
+//                          identifier. A macro is expanded first, so bool, a macro for _Bool, needs
+//                          another name
 //   RC_ARRAY_DECLARE_ONLY  generate only the types
 //   RC_ARRAY_IMPL_ONLY     generate only the functions, after a DECLARE_ONLY pass
 //
@@ -25,6 +26,8 @@
 //   #define RC_ARRAY_TYPE value
 //   #define RC_ARRAY_IMPL_ONLY
 //   #include "richc/array.template.h"
+//
+// Elements may need an alignment of up to RC_MAX_ALIGN, which is what the arena gives them.
 //
 // Everything that may reallocate takes the arena last. It may be NULL when no growth is needed.
 // An array's memory always comes from its arena: from_view copies a fixed buffer's contents in.
@@ -167,6 +170,8 @@ typedef struct RC_ARRAY_ {
 #endif // RC_ARRAY_IMPL_ONLY
 
 #ifndef RC_ARRAY_DECLARE_ONLY
+
+RC_STATIC_ASSERT(alignof(RC_ARRAY_TYPE) <= RC_MAX_ALIGN);
 
 // ---- predicates ----
 
@@ -404,7 +409,8 @@ static inline void RC_ARRAY_POP_N_(RC_ARRAY_ *array, uint32_t n)
     array->num -= n;
 }
 
-// Append a copy of view, returning the index of its first element.
+// Append a copy of view, returning the index of its first element. To append part of the array to
+// itself, reserve the room first: growing may move it, leaving view behind.
 static inline uint32_t RC_ARRAY_APPEND_(RC_ARRAY_ *array, RC_VIEW_ view, rc_arena *arena)
 {
     uint32_t index = RC_ARRAY_PUSH_N_(array, view.num, arena);
@@ -608,9 +614,10 @@ static inline void RC_SPAN_SWAP_RANGES_(RC_SPAN_ x, RC_SPAN_ y)
 // Rotate left by k, so element k moves to the front. Does nothing unless 0 < k < num (k is not
 // taken modulo num).
 //
-// We use the Gries-Mills block swap: with A = [0, k) and B = [k, num), swap the smaller block into
-// its final place and carry on with what is left, Euclid-style. That is num - gcd(num, k) swaps,
-// each pass a straight run through memory, in O(1) space.
+// We use the Gries-Mills block swap: with A = [0, k) and B = [k, num), swap the smaller block with as
+// many elements of the larger, which puts those in their final place, and carry on with what is
+// left, Euclid-style. That is num - gcd(num, k) swaps, each pass a straight run through memory, in
+// O(1) space.
 static inline void RC_SPAN_ROTATE_(RC_SPAN_ span, uint32_t k)
 {
     if (k == 0 || k >= span.num) {
@@ -626,7 +633,7 @@ static inline void RC_SPAN_ROTATE_(RC_SPAN_ span, uint32_t k)
             span = RC_SPAN_DROP_FIRST_(span, k);
         }
         else {
-            // B fits in A: swap B with A's last b, which puts B in place at the end
+            // B fits in A: swap B with A's last b, which are then in place, at the end
             RC_SPAN_SWAP_RANGES_(RC_SPAN_SUBSPAN_(span, k - b, k), RC_SPAN_DROP_FIRST_(span, k));
             span = RC_SPAN_FIRST_(span, k);
             k -= b;

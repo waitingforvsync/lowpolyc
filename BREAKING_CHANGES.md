@@ -368,6 +368,9 @@ Include `richc/array.template.h`. Its control macros are unchanged
 - **Unchanged:** everything else, including growth (`max(2 * cap, need, 8)`),
   `push_n_zero`, `resize_zero`, `reverse` and `rotate`.
 
+**An element type aligned to more than 16 bytes** no longer compiles: the arena
+only aligns an array's elements to 16, so they were misaligned.
+
 **The per-type headers are back at the same paths**, `richc/array/<name>.h`,
 for `u8` to `u64`, `i8` to `i64`, `f32`, `f64`, `str`, `mstr` and `bitset`.
 `richc/array/bitset.h` still makes arrays of bitsets (`rc_array_bitset`), not a
