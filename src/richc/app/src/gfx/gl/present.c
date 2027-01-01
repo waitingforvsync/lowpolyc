@@ -164,6 +164,7 @@ void rc_gl_convert(GLuint source, rc_vec2i size, rc_gl_conversion conversion)
     RC_ASSERT(conversion.color_space <= RC_GFX_COLOR_SPACE_DISPLAY_P3_LINEAR);
 
     // A draw sets the state it needs itself, so what this leaves set does no harm
+    rc_glDisable(GL_BLEND);
     rc_glDisable(GL_SCISSOR_TEST);
     rc_glDisable(GL_CULL_FACE);
     rc_glDisable(GL_DEPTH_TEST);

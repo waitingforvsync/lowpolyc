@@ -70,6 +70,7 @@ typedef struct rc_gl_format {
     uint8_t drawing;      // rc_gl_drawing
     uint8_t twin;         // rc_gfx_texture_format: the same but for being sRGB or not, or NONE
     bool filterable;      // it can be read through a filtering sampler
+    bool blendable;       // what is drawn to it can be blended with what it holds
     bool writable;        // rc_gfx_queue_write_texture can write it
     bool bgra;            // red and blue are swapped in memory
 } rc_gl_format;
@@ -85,6 +86,7 @@ typedef enum rc_gl_command_type {
     RC_GL_COMMAND_TYPE_SET_PIPELINE,
     RC_GL_COMMAND_TYPE_SET_BIND_GROUP,
     RC_GL_COMMAND_TYPE_SET_VERTEX_BUFFER,
+    RC_GL_COMMAND_TYPE_SET_BLEND_CONSTANT,
     RC_GL_COMMAND_TYPE_DRAW,
     RC_GL_COMMAND_TYPE_END_RENDER_PASS
 } rc_gl_command_type;
@@ -123,6 +125,7 @@ typedef struct rc_gl_command {
         rc_gfx_render_pipeline set_pipeline;
         rc_gl_set_bind_group set_bind_group;
         rc_gl_set_vertex_buffer set_vertex_buffer;
+        rc_gfx_color set_blend_constant;
         rc_gl_draw draw;
     };
 } rc_gl_command;
@@ -257,6 +260,18 @@ typedef struct rc_gl_vertex_layouts {
     rc_gfx_vertex_buffer_layout buffers[RC_GFX_MAX_VERTEX_BUFFERS];
 } rc_gl_vertex_layouts;
 
+// How a pipeline's draws write to its colour targets, all alike: the write mask, and how they are
+// blended, in GL's terms. The equations are 0 if they aren't.
+typedef struct rc_gl_color_writes {
+    uint32_t mask;  // rc_gfx_color_write bits, 0 for nothing
+    GLenum color_equation;
+    GLenum color_src;
+    GLenum color_dst;
+    GLenum alpha_equation;
+    GLenum alpha_src;
+    GLenum alpha_dst;
+} rc_gl_color_writes;
+
 // A render pipeline: its GL program and vertex array, the state a draw sets, the formats it draws
 // to, the vertex buffers it reads, its texture units, and its layout's groups: group_count of them,
 // up to the last that has a binding, each of which a draw needs a bind group for.
@@ -268,6 +283,7 @@ typedef struct rc_gl_pipeline {
     GLenum cull_face;    // 0 to cull nothing
     GLenum depth_func;   // 0 for no depth test
     GLboolean depth_write;
+    rc_gl_color_writes color_writes;
     rc_gl_formats targets;
     uint8_t depth_format;  // rc_gfx_texture_format
     rc_gl_vertex_layouts vertex;
@@ -527,8 +543,8 @@ void rc_gl_release_storage(rc_gl_storage *storage);
 rc_gl_encoding rc_gl_holder_of(const rc_gl_texture *t);
 
 // The GL texture of texture to draw to through a view of view_format, which holds the contents
-// from then on. If keep, it is given them first if it doesn't have them, or zeros if they are
-// undefined.
+// from then on. If keep, it is given them first if it doesn't have them, or zeros if there are
+// none to give.
 GLuint rc_gl_texture_for_drawing(rc_gfx_texture texture, uint8_t view_format, bool keep);
 
 // The GL texture of texture to read through a view of view_format, given the contents first if it
@@ -557,7 +573,8 @@ void rc_gl_clear_color(rc_gfx_color colour, uint8_t format);
 void rc_gl_clear_depth(float depth);
 
 #ifndef NDEBUG
-// Report every GL error raised since the last check, as from where.
+// Report every GL error raised since the last check, as from where, and with no window
+// (gfx/headless.h), assert that there are none.
 void rc_gl_report_errors(rc_str where);
 #endif
 

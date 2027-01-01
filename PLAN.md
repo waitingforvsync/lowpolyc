@@ -754,10 +754,12 @@ notice.
 
 ### Testing
 
-- **Pixel tests** (`test/test_gfx.c`, and `test/test_gfx_texture.c` for
-  textures and samplers), drawing on a device with no window
-  through a private hook (`src/gfx/headless.h`): `rc_gfx_init_headless`
-  makes it, natively on EGL's surfaceless platform (whichever vendor's EGL
+- **Pixel tests** (`test/test_gfx.c`, `test/test_gfx_blend.c` for blending
+  and write masks, and `test/test_gfx_texture.c` for textures and samplers),
+  drawing on a device with no window through a private hook
+  (`src/gfx/headless.h`). There, a GL error asserts in a debug build, as GL
+  skips what it refuses and the pixels may not show it.
+  `rc_gfx_init_headless` makes the device, natively on EGL's surfaceless platform (whichever vendor's EGL
   has it: Mesa's, NVIDIA's) and on wasm on the page's WebGL2 context; present
   draws to a texture standing in for the window; `rc_gfx_read_surface` and
   `rc_gfx_read_window` read back the surface's texture, as WebGPU lays it out,
@@ -882,12 +884,17 @@ On GL:
   across takes a draw, so textures a pass binds are made ready before it
   begins.
 - **A table of formats** gives each one's GL formats, size, how it is sampled,
-  and whether it can be drawn to, filtered and written, and once 7c is built,
-  blended. Drawing to any float format needs
-  `EXT_color_buffer_float`, or for 16-bit ones, `EXT_color_buffer_half_float`.
+  and whether it can be drawn to, blended, filtered and written. Drawing to
+  any float format needs `EXT_color_buffer_float`, or for 16-bit ones,
+  `EXT_color_buffer_half_float`.
   Integer targets are cleared with `glClearBufferiv` and `uiv`, the clear
   value clamped to the format's range before it is converted, as a float can
   round up past it.
+- **Blending and the write mask** are set with the pipeline, once for all its
+  targets. A clear ignores the mask, as WebGPU's do, and conversion draws turn
+  both off. Each pass starts with a blend constant of zeros, and WebGL2 may
+  clamp one to 0 to 1 even for float targets, which WebGPU wouldn't. A target
+  whose mask is nothing needs no output from the shader.
 - **Drawing to what a pass reads** is an error in WebGPU, which looks at each
   mip and layer, through every bind group set in the pass. So a pass asserts
   only if a view bound takes in the mip it draws to: reading one mip while
@@ -903,7 +910,7 @@ Steps, each followed by an adversarial review:
   samplers, and binding textures, the surface's too. Natively, then wasm, with
   pixel tests of orientation, filtering, address modes, strides, sRGB and each
   format. The asserts are untested, as `test.h` has no way to expect one.
-- **7c. Blending and write masks**, with pixel tests of every factor and
+- **7c. Blending and write masks** (done), with pixel tests of every factor and
   operation, and of blending in linear through an sRGB view.
 - **7d. Mips, arrays, cubes and 3D textures**: written, drawn to and sampled,
   and the copies between twins for all of them. Samplers' LOD clamps and mipmap

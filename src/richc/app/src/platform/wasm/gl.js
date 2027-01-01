@@ -212,6 +212,9 @@ export function createGl(canvas) {
         glBindSampler: (unit, sampler) => gl.bindSampler(unit, objectOf(sampler)),
         glBindTexture: (target, texture) => gl.bindTexture(target, objectOf(texture)),
         glBindVertexArray: (array) => gl.bindVertexArray(objectOf(array)),
+        glBlendColor: (red, green, blue, alpha) => gl.blendColor(red, green, blue, alpha),
+        glBlendEquationSeparate: (modeRgb, modeAlpha) => gl.blendEquationSeparate(modeRgb, modeAlpha),
+        glBlendFuncSeparate: (srcRgb, dstRgb, srcAlpha, dstAlpha) => gl.blendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha),
         glBlitFramebuffer: (srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter) => {
             gl.blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
         },

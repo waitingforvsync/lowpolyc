@@ -77,6 +77,11 @@ fn fs_two_textures(in : Varyings) -> @location(0) vec4f {
 }
 
 @fragment
+fn fs_ones() -> @location(0) vec4f {
+  return vec4f(1.0);
+}
+
+@fragment
 fn fs_uint() -> @location(0) vec4u {
   return vec4u(51u, 102u, 204u, 153u);
 }

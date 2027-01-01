@@ -12,7 +12,7 @@ static const rc_gl_format rc_gl_format_table[] = {
     [RC_GFX_TEXTURE_FORMAT_R8_UNORM] = {
         .internal_format = GL_R8, .format = GL_RED, .type = GL_UNSIGNED_BYTE,
         .sample_type = RC_SHADER_SAMPLE_FLOAT, .texel_size = 1, .channels = 1,
-        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .writable = true
+        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .blendable = true, .writable = true
     },
     [RC_GFX_TEXTURE_FORMAT_R8_SNORM] = {
         .internal_format = GL_R8_SNORM, .format = GL_RED, .type = GL_BYTE,
@@ -42,12 +42,12 @@ static const rc_gl_format rc_gl_format_table[] = {
     [RC_GFX_TEXTURE_FORMAT_R16_FLOAT] = {
         .internal_format = GL_R16F, .format = GL_RED, .type = GL_HALF_FLOAT,
         .sample_type = RC_SHADER_SAMPLE_FLOAT, .texel_size = 2, .channels = 1,
-        .drawing = RC_GL_DRAWING_HALF_FLOAT, .filterable = true, .writable = true
+        .drawing = RC_GL_DRAWING_HALF_FLOAT, .filterable = true, .blendable = true, .writable = true
     },
     [RC_GFX_TEXTURE_FORMAT_RG8_UNORM] = {
         .internal_format = GL_RG8, .format = GL_RG, .type = GL_UNSIGNED_BYTE,
         .sample_type = RC_SHADER_SAMPLE_FLOAT, .texel_size = 2, .channels = 2,
-        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .writable = true
+        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .blendable = true, .writable = true
     },
     [RC_GFX_TEXTURE_FORMAT_RG8_SNORM] = {
         .internal_format = GL_RG8_SNORM, .format = GL_RG, .type = GL_BYTE,
@@ -92,18 +92,18 @@ static const rc_gl_format rc_gl_format_table[] = {
     [RC_GFX_TEXTURE_FORMAT_RG16_FLOAT] = {
         .internal_format = GL_RG16F, .format = GL_RG, .type = GL_HALF_FLOAT,
         .sample_type = RC_SHADER_SAMPLE_FLOAT, .texel_size = 4, .channels = 2,
-        .drawing = RC_GL_DRAWING_HALF_FLOAT, .filterable = true, .writable = true
+        .drawing = RC_GL_DRAWING_HALF_FLOAT, .filterable = true, .blendable = true, .writable = true
     },
     [RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM] = {
         .internal_format = GL_RGBA8, .format = GL_RGBA, .type = GL_UNSIGNED_BYTE,
         .sample_type = RC_SHADER_SAMPLE_FLOAT, .texel_size = 4, .channels = 4,
-        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .writable = true,
+        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .blendable = true, .writable = true,
         .twin = RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM_SRGB
     },
     [RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM_SRGB] = {
         .internal_format = GL_SRGB8_ALPHA8, .format = GL_RGBA, .type = GL_UNSIGNED_BYTE,
         .sample_type = RC_SHADER_SAMPLE_FLOAT, .texel_size = 4, .channels = 4,
-        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .writable = true,
+        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .blendable = true, .writable = true,
         .twin = RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM
     },
     [RC_GFX_TEXTURE_FORMAT_RGBA8_SNORM] = {
@@ -124,13 +124,13 @@ static const rc_gl_format rc_gl_format_table[] = {
     [RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM] = {
         .internal_format = GL_RGBA8, .format = GL_RGBA, .type = GL_UNSIGNED_BYTE,
         .sample_type = RC_SHADER_SAMPLE_FLOAT, .texel_size = 4, .channels = 4,
-        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .writable = true, .bgra = true,
+        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .blendable = true, .writable = true, .bgra = true,
         .twin = RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM_SRGB
     },
     [RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM_SRGB] = {
         .internal_format = GL_SRGB8_ALPHA8, .format = GL_RGBA, .type = GL_UNSIGNED_BYTE,
         .sample_type = RC_SHADER_SAMPLE_FLOAT, .texel_size = 4, .channels = 4,
-        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .writable = true, .bgra = true,
+        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .blendable = true, .writable = true, .bgra = true,
         .twin = RC_GFX_TEXTURE_FORMAT_BGRA8_UNORM
     },
     [RC_GFX_TEXTURE_FORMAT_RGB9E5_UFLOAT] = {
@@ -146,7 +146,7 @@ static const rc_gl_format rc_gl_format_table[] = {
     [RC_GFX_TEXTURE_FORMAT_RGB10A2_UNORM] = {
         .internal_format = GL_RGB10_A2, .format = GL_RGBA, .type = GL_UNSIGNED_INT_2_10_10_10_REV,
         .sample_type = RC_SHADER_SAMPLE_FLOAT, .texel_size = 4, .channels = 4,
-        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .writable = true
+        .drawing = RC_GL_DRAWING_ALWAYS, .filterable = true, .blendable = true, .writable = true
     },
     [RC_GFX_TEXTURE_FORMAT_RG11B10_UFLOAT] = {
         .internal_format = GL_R11F_G11F_B10F, .format = GL_RGB, .type = GL_UNSIGNED_INT_10F_11F_11F_REV,
@@ -181,7 +181,7 @@ static const rc_gl_format rc_gl_format_table[] = {
     [RC_GFX_TEXTURE_FORMAT_RGBA16_FLOAT] = {
         .internal_format = GL_RGBA16F, .format = GL_RGBA, .type = GL_HALF_FLOAT,
         .sample_type = RC_SHADER_SAMPLE_FLOAT, .texel_size = 8, .channels = 4,
-        .drawing = RC_GL_DRAWING_HALF_FLOAT, .filterable = true, .writable = true
+        .drawing = RC_GL_DRAWING_HALF_FLOAT, .filterable = true, .blendable = true, .writable = true
     },
     [RC_GFX_TEXTURE_FORMAT_RGBA32_UINT] = {
         .internal_format = GL_RGBA32UI, .format = GL_RGBA_INTEGER, .type = GL_UNSIGNED_INT,

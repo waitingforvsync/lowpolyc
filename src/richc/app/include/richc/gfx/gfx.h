@@ -527,7 +527,8 @@ typedef struct rc_gfx_blend_state {
     rc_gfx_blend_component alpha;
 } rc_gfx_blend_state;
 
-// The channels drawing writes: bits, WebGPU's GPUColorWrite values, and NOTHING, alone, for its 0.
+// The channels drawing writes: bits, WebGPU's GPUColorWrite values, and NOTHING, alone, for its 0,
+// with which the shader need not write the target's colour at all.
 typedef enum rc_gfx_color_write {
     RC_GFX_COLOR_WRITE_RED = 0x1,
     RC_GFX_COLOR_WRITE_GREEN = 0x2,

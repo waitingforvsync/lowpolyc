@@ -6,6 +6,7 @@ add_executable(richc_app_test
     main.c
     test_font.c
     test_gfx.c
+    test_gfx_blend.c
     test_gfx_texture.c
     test_image.c
     test_keys.c
@@ -13,7 +14,7 @@ add_executable(richc_app_test
     test_sdf.c
     test_ttf.c
 )
-rc_add_shaders(richc_app_test shaders/solid.wgsl shaders/texture.wgsl)
+rc_add_shaders(richc_app_test shaders/blend.wgsl shaders/solid.wgsl shaders/texture.wgsl)
 
 # The tests reach richc_app's private headers
 target_include_directories(richc_app_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)

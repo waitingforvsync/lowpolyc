@@ -287,6 +287,12 @@ void rc_gfx_render_pass_set_vertex_buffer(rc_gfx_render_pass pass, uint32_t slot
 }
 
 
+void rc_gfx_render_pass_set_blend_constant(rc_gfx_render_pass pass, rc_gfx_color color)
+{
+    rc_gl_record(rc_gl_pass_encoder(pass), (rc_gl_command) {.type = RC_GL_COMMAND_TYPE_SET_BLEND_CONSTANT, .set_blend_constant = color});
+}
+
+
 // True if the bind group set at index is one made against the current pipeline's layout for index,
 // as a draw needs for every group the pipeline's layout has, empty ones included.
 static bool rc_gl_bind_group_fits(const rc_gl_encoder *e, uint32_t index)
@@ -440,8 +446,15 @@ static GLuint rc_gl_attachment_name(rc_gfx_texture_view view, rc_gl_load_action 
 }
 
 
+// Have constant blend factors stand for constant from now on.
+static void rc_gl_set_blend_constant(rc_gfx_color constant)
+{
+    rc_glBlendColor(constant.r, constant.g, constant.b, constant.a);
+}
+
+
 // Start a render pass: bind its framebuffer, load its attachments, and as in WebGPU, have the
-// viewport cover them and nothing scissored.
+// viewport cover them, nothing scissored and a blend constant of zeros.
 static void rc_gl_begin_render_pass(rc_gl_replay *r, const rc_gfx_render_pass_desc *desc)
 {
     const rc_gfx_color_attachment *color = &desc->color_attachments[0];
@@ -465,7 +478,28 @@ static void rc_gl_begin_render_pass(rc_gl_replay *r, const rc_gfx_render_pass_de
 
     rc_glDisable(GL_SCISSOR_TEST);
     rc_glViewport(0, 0, size.x, size.y);
+    rc_gl_set_blend_constant((rc_gfx_color) {0});
     *r = (rc_gl_replay) {.pass = desc};
+}
+
+
+// Write to the colour attachments as writes says from now on.
+static void rc_gl_set_color_writes(rc_gl_color_writes writes)
+{
+    GLboolean red = writes.mask & RC_GFX_COLOR_WRITE_RED ? GL_TRUE : GL_FALSE;
+    GLboolean green = writes.mask & RC_GFX_COLOR_WRITE_GREEN ? GL_TRUE : GL_FALSE;
+    GLboolean blue = writes.mask & RC_GFX_COLOR_WRITE_BLUE ? GL_TRUE : GL_FALSE;
+    GLboolean alpha = writes.mask & RC_GFX_COLOR_WRITE_ALPHA ? GL_TRUE : GL_FALSE;
+
+    rc_glColorMask(red, green, blue, alpha);
+    if (writes.color_equation) {
+        rc_glEnable(GL_BLEND);
+        rc_glBlendEquationSeparate(writes.color_equation, writes.alpha_equation);
+        rc_glBlendFuncSeparate(writes.color_src, writes.color_dst, writes.alpha_src, writes.alpha_dst);
+    }
+    else {
+        rc_glDisable(GL_BLEND);
+    }
 }
 
 
@@ -495,6 +529,7 @@ static void rc_gl_set_pipeline(rc_gl_replay *r, rc_gfx_render_pipeline pipeline)
         rc_glDisable(GL_DEPTH_TEST);
     }
 
+    rc_gl_set_color_writes(p.color_writes);
     r->pipeline = pipeline;
     r->mode = p.mode;
     r->texture_units_set = false;
@@ -681,6 +716,10 @@ static void rc_gl_replay_command(rc_gl_replay *r, const rc_gl_command *command)
         case RC_GL_COMMAND_TYPE_SET_VERTEX_BUFFER:
             r->vertex_buffers[command->set_vertex_buffer.slot] = command->set_vertex_buffer.range;
             r->vertex_arrays_set = false;
+            break;
+
+        case RC_GL_COMMAND_TYPE_SET_BLEND_CONSTANT:
+            rc_gl_set_blend_constant(command->set_blend_constant);
             break;
 
         case RC_GL_COMMAND_TYPE_DRAW:

@@ -111,16 +111,23 @@ static rc_gfx_texture rgba8_texture(rc_vec2i size, const uint8_t *texels)
 
 
 // The pipeline drawing to target with the shader's entry points called vertex and fragment.
-static rc_gfx_render_pipeline pipeline_make(uint8_t target, rc_str vertex, rc_str fragment)
+static rc_gfx_render_pipeline pipeline_for_target(rc_gfx_color_target_state target, rc_str vertex, rc_str fragment)
 {
     rc_gfx_shader_module module = rc_gfx_shader_module_make(&(rc_gfx_shader_module_desc) {.package = &texture_wgsl});
     rc_gfx_render_pipeline pipeline = rc_gfx_render_pipeline_make(&(rc_gfx_render_pipeline_desc) {
         .vertex = {.module = module, .entry_point = vertex},
-        .fragment = {.module = module, .entry_point = fragment, .targets = {{.format = target}}}
+        .fragment = {.module = module, .entry_point = fragment, .targets = {target}}
     });
 
     rc_gfx_shader_module_release(module);
     return pipeline;
+}
+
+
+// The same, drawing to a target of format, unblended.
+static rc_gfx_render_pipeline pipeline_make(uint8_t format, rc_str vertex, rc_str fragment)
+{
+    return pipeline_for_target((rc_gfx_color_target_state) {.format = format}, vertex, fragment);
 }
 
 
@@ -804,6 +811,46 @@ RC_TEST_STEP(gfx_texture, integers_are_drawn_as_they_are, fix)
 
         draw_with(pipeline_make(cases[i].format, RC_STR("vs"), fragment), (rc_gfx_bind_group) {0}, (rc_gfx_bind_group) {0}, texture);
         check_close(pixel(draw_case(texture, &cases[i], &fix->arena), LEFT, TOP), cases[i].value);
+    }
+}
+
+
+// Whether WebGPU can blend what is drawn to c's format: it can for all that can be drawn to, but
+// integers and 32-bit floats.
+static bool is_blendable(const format_case *c)
+{
+    bool float32 = c->format == RC_GFX_TEXTURE_FORMAT_R32_FLOAT || c->format == RC_GFX_TEXTURE_FORMAT_RG32_FLOAT ||
+                   c->format == RC_GFX_TEXTURE_FORMAT_RGBA32_FLOAT;
+
+    return c->drawn && c->read_as == FLOATS && !float32;
+}
+
+
+RC_TEST_STEP(gfx_texture, every_blendable_format_blends, fix)
+{
+    rc_gfx_blend_component add = {.src_factor = RC_GFX_BLEND_FACTOR_CONSTANT, .dst_factor = RC_GFX_BLEND_FACTOR_ONE};
+
+    for (uint32_t i = 0; i < RC_COUNT(format_cases); i++) {
+        const format_case *c = &format_cases[i];
+
+        if (!is_blendable(c)) {
+            continue;
+        }
+
+        // Ones, times the format's value, added to zeros
+        rc_gfx_color_target_state target = {.format = c->format, .blend = {.color = add, .alpha = add}};
+        rc_gfx_texture texture = texture_make(rc_vec2i_make(4, 4), c->format, true);
+        rc_gfx_command_encoder encoder = rc_gfx_command_encoder_make();
+        rc_gfx_render_pass pass = rc_gfx_command_encoder_begin_render_pass(encoder, &(rc_gfx_render_pass_desc) {
+            .color_attachments = {{.view = rc_gfx_texture_view_make(texture, NULL)}}
+        });
+
+        rc_gfx_render_pass_set_blend_constant(pass, c->clear);
+        rc_gfx_render_pass_set_pipeline(pass, pipeline_for_target(target, RC_STR("vs"), RC_STR("fs_ones")));
+        rc_gfx_render_pass_draw(pass, 3, 1, 0, 0);
+        rc_gfx_render_pass_end(pass);
+        submit(encoder);
+        check_close(pixel(draw_case(texture, c, &fix->arena), LEFT, TOP), c->value);
     }
 }
 

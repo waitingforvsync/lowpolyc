@@ -13,6 +13,8 @@ rc_gl_backend rc_gl_the_backend;
 #ifndef NDEBUG
 void rc_gl_report_errors(rc_str where)
 {
+    bool failed = false;
+
     for (GLenum error = rc_glGetError(); error != GL_NO_ERROR; error = rc_glGetError()) {
         rc_arena scratch = rc_gl_the_backend.arena;
         rc_mstr message = rc_mstr_from_str(where, 64, &scratch);
@@ -21,7 +23,12 @@ void rc_gl_report_errors(rc_str where)
         rc_mstr_append_hex16(&message, (uint16_t)error, &scratch);
         rc_mstr_append_char(&message, '\n', &scratch);
         rc_print_err(message.view);
+        failed = true;
     }
+
+    // Only tests have no window (gfx/headless.h). GL skips what it refuses, which their pixels may
+    // not show.
+    RC_ASSERT(!failed || !rc_gl_the_backend.stand_in);
 }
 #endif
 

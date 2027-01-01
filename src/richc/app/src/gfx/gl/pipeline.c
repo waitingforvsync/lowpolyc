@@ -566,41 +566,173 @@ static bool rc_gl_output_fits(uint8_t output, uint8_t sample_type, uint32_t chan
 }
 
 
-// True if fragment writes a colour at location that a target of format, an rc_gfx_texture_format,
-// can take, as WebGPU requires.
-static bool rc_gl_has_output_for(rc_shader_entry_point fragment, uint32_t location, uint8_t format)
+// The rc_shader_format of the colour fragment writes at location, or NONE if it writes none.
+static uint8_t rc_gl_output_at(rc_shader_entry_point fragment, uint32_t location)
 {
-    rc_gl_format f = rc_gl_format_of(format);
-
     for (uint32_t i = 0; i < fragment.outputs.num; i++) {
         rc_shader_location output = rc_view_shader_location_get(fragment.outputs, i);
 
         if (output.location == location) {
-            return rc_gl_output_fits(output.format, f.sample_type, f.channels);
+            return output.format;
         }
     }
 
-    return false;
+    return RC_SHADER_FORMAT_NONE;
 }
 
 
-// True if blend is {0}, no blending.
-static bool rc_gl_is_unblended(const rc_gfx_blend_state *blend)
+// ---- blending ----
+
+// The channels an rc_gfx_color_target_state's write_mask has drawing write: rc_gfx_color_write
+// bits, 0 for none.
+static uint32_t rc_gl_written_channels(uint32_t write_mask)
 {
-    rc_gfx_blend_state none = {0};
+    RC_ASSERT(write_mask <= RC_GFX_COLOR_WRITE_NOTHING);
+    if (write_mask == 0) {
+        return RC_GFX_COLOR_WRITE_ALL;
+    }
 
-    return rc_memcmp(blend, &none, sizeof(none)) == 0;
+    return write_mask == RC_GFX_COLOR_WRITE_NOTHING ? 0 : write_mask;
 }
 
 
-// Check that fragment can draw to target, its colour target i. Blending and write masks are still
-// to come.
+// True if nothing in component is given, which in both of a blend state's is no blending.
+static bool rc_gl_is_blend_component_empty(rc_gfx_blend_component component)
+{
+    return component.operation == 0 && component.src_factor == 0 && component.dst_factor == 0;
+}
+
+
+// GL's equation for an rc_gfx_blend_operation.
+static GLenum rc_gl_blend_equation(uint8_t operation)
+{
+    switch ((rc_gfx_blend_operation)operation) {
+        case RC_GFX_BLEND_OPERATION_NONE:
+        case RC_GFX_BLEND_OPERATION_ADD:
+            return GL_FUNC_ADD;
+        case RC_GFX_BLEND_OPERATION_SUBTRACT:
+            return GL_FUNC_SUBTRACT;
+        case RC_GFX_BLEND_OPERATION_REVERSE_SUBTRACT:
+            return GL_FUNC_REVERSE_SUBTRACT;
+        case RC_GFX_BLEND_OPERATION_MIN:
+            return GL_MIN;
+        case RC_GFX_BLEND_OPERATION_MAX:
+            return GL_MAX;
+        default:
+            RC_UNREACHABLE();
+    }
+}
+
+
+// GL's factor for an rc_gfx_blend_factor, NONE being none. GL's COLOR factors are, for alpha, the
+// alpha of that colour, as WebGPU's are.
+static GLenum rc_gl_blend_factor(uint8_t factor, GLenum none)
+{
+    switch ((rc_gfx_blend_factor)factor) {
+        case RC_GFX_BLEND_FACTOR_NONE:
+            return none;
+        case RC_GFX_BLEND_FACTOR_ZERO:
+            return GL_ZERO;
+        case RC_GFX_BLEND_FACTOR_ONE:
+            return GL_ONE;
+        case RC_GFX_BLEND_FACTOR_SRC:
+            return GL_SRC_COLOR;
+        case RC_GFX_BLEND_FACTOR_ONE_MINUS_SRC:
+            return GL_ONE_MINUS_SRC_COLOR;
+        case RC_GFX_BLEND_FACTOR_SRC_ALPHA:
+            return GL_SRC_ALPHA;
+        case RC_GFX_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA:
+            return GL_ONE_MINUS_SRC_ALPHA;
+        case RC_GFX_BLEND_FACTOR_DST:
+            return GL_DST_COLOR;
+        case RC_GFX_BLEND_FACTOR_ONE_MINUS_DST:
+            return GL_ONE_MINUS_DST_COLOR;
+        case RC_GFX_BLEND_FACTOR_DST_ALPHA:
+            return GL_DST_ALPHA;
+        case RC_GFX_BLEND_FACTOR_ONE_MINUS_DST_ALPHA:
+            return GL_ONE_MINUS_DST_ALPHA;
+        case RC_GFX_BLEND_FACTOR_SRC_ALPHA_SATURATED:
+            return GL_SRC_ALPHA_SATURATE;
+        case RC_GFX_BLEND_FACTOR_CONSTANT:
+            return GL_CONSTANT_COLOR;
+        case RC_GFX_BLEND_FACTOR_ONE_MINUS_CONSTANT:
+            return GL_ONE_MINUS_CONSTANT_COLOR;
+        default:
+            RC_UNREACHABLE();
+    }
+}
+
+
+// How target is written to, in GL's terms.
+static rc_gl_color_writes rc_gl_color_writes_of(const rc_gfx_color_target_state *target)
+{
+    rc_gfx_blend_component color = target->blend.color;
+    rc_gfx_blend_component alpha = target->blend.alpha;
+    uint32_t mask = rc_gl_written_channels(target->write_mask);
+
+    if (rc_gl_is_blend_component_empty(color) && rc_gl_is_blend_component_empty(alpha)) {
+        return (rc_gl_color_writes) {.mask = mask};
+    }
+
+    return (rc_gl_color_writes) {
+        .mask = mask,
+        .color_equation = rc_gl_blend_equation(color.operation),
+        .color_src = rc_gl_blend_factor(color.src_factor, GL_ONE),
+        .color_dst = rc_gl_blend_factor(color.dst_factor, GL_ZERO),
+        .alpha_equation = rc_gl_blend_equation(alpha.operation),
+        .alpha_src = rc_gl_blend_factor(alpha.src_factor, GL_ONE),
+        .alpha_dst = rc_gl_blend_factor(alpha.dst_factor, GL_ZERO)
+    };
+}
+
+
+// Check that component is given, as both of a blend state's must be, and that its factors are ONE
+// if its operation uses none.
+static void rc_gl_check_blend_component(rc_gfx_blend_component component)
+{
+    bool src_is_one = component.src_factor == RC_GFX_BLEND_FACTOR_NONE || component.src_factor == RC_GFX_BLEND_FACTOR_ONE;
+    bool factorless = component.operation == RC_GFX_BLEND_OPERATION_MIN || component.operation == RC_GFX_BLEND_OPERATION_MAX;
+
+    RC_ASSERT(!rc_gl_is_blend_component_empty(component));
+    RC_ASSERT(!factorless || (src_is_one && component.dst_factor == RC_GFX_BLEND_FACTOR_ONE));
+}
+
+
+// True if an rc_gfx_blend_factor is the shader's alpha, or made from it.
+static bool rc_gl_uses_src_alpha(uint8_t factor)
+{
+    bool is_alpha = factor == RC_GFX_BLEND_FACTOR_SRC_ALPHA || factor == RC_GFX_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+
+    return is_alpha || factor == RC_GFX_BLEND_FACTOR_SRC_ALPHA_SATURATED;
+}
+
+
+// Check that target, which is blended, can be as it asks, with an output of the rc_shader_format
+// output, or none.
+static void rc_gl_check_blending(const rc_gfx_color_target_state *target, uint8_t output)
+{
+    bool uses_alpha = rc_gl_uses_src_alpha(target->blend.color.src_factor) || rc_gl_uses_src_alpha(target->blend.color.dst_factor);
+
+    RC_ASSERT(rc_gl_format_of(target->format).blendable);
+    rc_gl_check_blend_component(target->blend.color);
+    rc_gl_check_blend_component(target->blend.alpha);
+    RC_ASSERT(!uses_alpha || output == RC_SHADER_FORMAT_NONE || output == RC_SHADER_FORMAT_FLOAT32X4);
+}
+
+
+// Check that fragment can draw to target, its colour target i, as WebGPU does. It must write a
+// colour there, unless none of it would be kept.
 static void rc_gl_check_target(const rc_gfx_color_target_state *target, rc_shader_entry_point fragment, uint32_t i)
 {
+    rc_gl_format f = rc_gl_format_of(target->format);
+    rc_gl_color_writes writes = rc_gl_color_writes_of(target);
+    uint8_t output = rc_gl_output_at(fragment, i);
+
     rc_gl_check_drawable(target->format, RC_STR("rc_gfx_render_pipeline_make"));
-    RC_ASSERT(rc_gl_has_output_for(fragment, i, target->format));
-    RC_ASSERT(rc_gl_is_unblended(&target->blend));
-    RC_ASSERT(target->write_mask == 0 || target->write_mask == RC_GFX_COLOR_WRITE_ALL);
+    RC_ASSERT(output == RC_SHADER_FORMAT_NONE ? writes.mask == 0 : rc_gl_output_fits(output, f.sample_type, f.channels));
+    if (writes.color_equation) {
+        rc_gl_check_blending(target, output);
+    }
 }
 
 
@@ -625,6 +757,21 @@ static rc_gl_formats rc_gl_target_formats(const rc_gfx_fragment_state *desc, rc_
     }
 
     return targets;
+}
+
+
+// How desc's colour targets are written to, which must be the same for all of them.
+static rc_gl_color_writes rc_gl_common_color_writes(const rc_gfx_fragment_state *desc)
+{
+    rc_gl_color_writes writes = rc_gl_color_writes_of(&desc->targets[0]);
+
+    for (uint32_t i = 1; i < RC_GFX_MAX_COLOR_ATTACHMENTS && desc->targets[i].format != RC_GFX_TEXTURE_FORMAT_NONE; i++) {
+        rc_gl_color_writes others = rc_gl_color_writes_of(&desc->targets[i]);
+
+        RC_ASSERT(rc_memcmp(&writes, &others, sizeof(writes)) == 0);
+    }
+
+    return writes;
 }
 
 
@@ -774,6 +921,7 @@ rc_gfx_render_pipeline rc_gfx_render_pipeline_make(const rc_gfx_render_pipeline_
         .cull_face = rc_gl_cull_face(desc->primitive.cull_mode),
         .depth_func = depth ? rc_gl_compare_func(desc->depth_stencil.depth_compare) : 0,
         .depth_write = desc->depth_stencil.depth_write_enabled ? GL_TRUE : GL_FALSE,
+        .color_writes = rc_gl_common_color_writes(&desc->fragment),
         .targets = rc_gl_target_formats(&desc->fragment, fragment.entry),
         .depth_format = desc->depth_stencil.format,
         .vertex = rc_gl_vertex_layouts_of(&desc->vertex),
