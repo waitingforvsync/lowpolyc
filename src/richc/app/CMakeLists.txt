@@ -4,13 +4,17 @@ add_library(richc_app STATIC
     src/keys.c
     src/loop.c
     src/font/font.c
+    src/font/roboto.c
     src/font/sdf.c
     src/font/ttf.c
+    src/gfx/text.c
     src/image/image.c
     include/richc/app/app.h
     include/richc/app/keys.h
     include/richc/font/font.h
+    include/richc/font/roboto.h
     include/richc/gfx/gfx.h
+    include/richc/gfx/text.h
     include/richc/image/image.h
     src/keys.h
     src/loop.h
@@ -23,6 +27,18 @@ add_library(richc_app STATIC
 target_include_directories(richc_app
     PUBLIC  include
     PRIVATE src)
+
+# The built-in font's bytes, which src/font/roboto.c includes
+set(RICHC_ROBOTO ${CMAKE_CURRENT_SOURCE_DIR}/fonts/Roboto-Regular.ttf)
+set(RICHC_ROBOTO_BYTES ${CMAKE_CURRENT_BINARY_DIR}/fonts/Roboto-Regular.ttf.inc)
+add_custom_command(
+    OUTPUT ${RICHC_ROBOTO_BYTES}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${RICHC_ROBOTO} -DOUTPUT=${RICHC_ROBOTO_BYTES} -P ${CMAKE_CURRENT_SOURCE_DIR}/fonts/embed.cmake
+    DEPENDS ${RICHC_ROBOTO} ${CMAKE_CURRENT_SOURCE_DIR}/fonts/embed.cmake
+    COMMENT "Embedding Roboto"
+    VERBATIM)
+target_sources(richc_app PRIVATE ${RICHC_ROBOTO_BYTES})
+target_include_directories(richc_app PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
 # gfx.h makes shader modules from richc_shader's packages
 target_link_libraries(richc_app PUBLIC richc richc_shader)

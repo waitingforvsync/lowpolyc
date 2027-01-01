@@ -7,14 +7,14 @@
 
 #include "richc/font/font.h"
 
-#include "richc/file.h"
+#include "richc/font/roboto.h"
 #include "richc/hash.h"
 #include "richc/test.h"
 
 #include "font/sdf.h"
 
-// Each test builds fonts in one arena, with another for scratch and a third for the TrueType data.
-// All start dirty, so a texel or an entry left unwritten shows.
+// Each test builds fonts in one arena, with another for scratch and a third for damaged TrueType
+// data. All start dirty, so a texel or an entry left unwritten shows.
 RC_TEST_GROUP_DATA(font) {
     rc_arena arena;
     rc_arena data;
@@ -71,15 +71,6 @@ enum {
     TAG_CMAP = 0x636d6170,
     TAG_HEAD = 0x68656164
 };
-
-// Roboto's bytes, or {0} if they can't be loaded.
-static rc_view_bytes load_roboto(rc_arena *arena)
-{
-    rc_file_load_binary_result loaded = rc_file_load_binary(RC_STR("data/fonts/Roboto-Regular.ttf"), 0, arena);
-
-    return loaded.error == RC_FILE_ERROR_NONE ? loaded.contents.view : (rc_view_bytes) {0};
-}
-
 
 // Roboto, parsed.
 static rc_ttf roboto(rc_view_bytes bytes)
@@ -352,7 +343,7 @@ static bool is_at(const rc_arena *arena, rc_arena_mark mark)
 // A desc of zeros builds ASCII at 16 pixels per em, each character with a glyph of its own.
 RC_TEST_STEP(font, the_defaults_are_ascii_at_16, fix)
 {
-    rc_font font = build(load_roboto(&fix->data), (rc_font_desc) {0}, &fix->arena, fix->scratch).font;
+    rc_font font = build(rc_font_roboto(), (rc_font_desc) {0}, &fix->arena, fix->scratch).font;
 
     RC_CHECK(font.size, ==, 16.0f);
     RC_CHECK(font.spread, ==, 2.0f);
@@ -374,7 +365,7 @@ RC_TEST_STEP(font, ranges_go_in_any_order, fix)
 {
     static const rc_codepoint_range jumbled[] = {{'x', 'x'}, {'c', 'e'}, {'a', 'b'}, {'d', 'd'}, {'b', 'd'}, {'x', 'x'}};
     static const rc_codepoint_range sorted[] = {{'a', 'e'}, {'x', 'x'}};
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
     rc_font_result a = build(bytes, desc_of((rc_view_codepoint_range) RC_VIEW(jumbled), 20.0f), &fix->arena, fix->scratch);
     rc_font_result b = build(bytes, desc_of((rc_view_codepoint_range) RC_VIEW(sorted), 20.0f), &fix->arena, fix->scratch);
 
@@ -394,7 +385,7 @@ RC_TEST_STEP(font, ranges_go_in_any_order, fix)
 RC_TEST_STEP(font, touching_ranges_make_one_run, fix)
 {
     static const rc_codepoint_range touching[] = {{'d', 'f'}, {'a', 'c'}};
-    rc_font font = build(load_roboto(&fix->data), desc_of((rc_view_codepoint_range) RC_VIEW(touching), 16.0f), &fix->arena,
+    rc_font font = build(rc_font_roboto(), desc_of((rc_view_codepoint_range) RC_VIEW(touching), 16.0f), &fix->arena,
                          fix->scratch).font;
 
     RC_CHECK(font.runs.num, ==, 2u);
@@ -406,7 +397,7 @@ RC_TEST_STEP(font, touching_ranges_make_one_run, fix)
 RC_TEST_STEP(font, runs_break_where_the_font_has_no_glyph, fix)
 {
     static const rc_codepoint_range across[] = {{0x7e, 0xa1}};
-    rc_font font = build(load_roboto(&fix->data), desc_of((rc_view_codepoint_range) RC_VIEW(across), 16.0f), &fix->arena,
+    rc_font font = build(rc_font_roboto(), desc_of((rc_view_codepoint_range) RC_VIEW(across), 16.0f), &fix->arena,
                          fix->scratch).font;
 
     RC_CHECK(font.runs.num, ==, 3u);
@@ -427,7 +418,7 @@ RC_TEST_STEP(font, runs_break_where_the_font_has_no_glyph, fix)
 RC_TEST_STEP(font, finding_past_the_ends_gives_notdef, fix)
 {
     static const rc_codepoint_range last[] = {{'A', 'A'}, {0x10fffd, 0x10ffff}};
-    rc_font font = build(load_roboto(&fix->data), desc_of((rc_view_codepoint_range) RC_VIEW(last), 16.0f), &fix->arena, fix->scratch).font;
+    rc_font font = build(rc_font_roboto(), desc_of((rc_view_codepoint_range) RC_VIEW(last), 16.0f), &fix->arena, fix->scratch).font;
 
     RC_CHECK(rc_font_find(&font, 0), ==, 0u);
     RC_CHECK(rc_font_find(&font, 'A' - 1), ==, 0u);
@@ -443,7 +434,7 @@ RC_TEST_STEP(font, finding_past_the_ends_gives_notdef, fix)
 RC_TEST_STEP(font, codepoints_sharing_a_glyph_share_texels, fix)
 {
     static const rc_codepoint_range omegas[] = {{CODEPOINT_OMEGA, CODEPOINT_OMEGA}, {CODEPOINT_OHM, CODEPOINT_OHM}};
-    rc_font font = build(load_roboto(&fix->data), desc_of((rc_view_codepoint_range) RC_VIEW(omegas), 16.0f), &fix->arena,
+    rc_font font = build(rc_font_roboto(), desc_of((rc_view_codepoint_range) RC_VIEW(omegas), 16.0f), &fix->arena,
                          fix->scratch).font;
     rc_font_quad omega = only_quad(&font, rc_font_find(&font, CODEPOINT_OMEGA));
     rc_font_quad ohm = only_quad(&font, rc_font_find(&font, CODEPOINT_OHM));
@@ -497,7 +488,7 @@ RC_TEST_STEP(font, the_named_sets_hold_their_encodings, fix)
 // Advances and line metrics are the font's, scaled to texels, with descent a distance down.
 RC_TEST_STEP(font, metrics_are_the_fonts_in_texels, fix)
 {
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
     rc_ttf ttf = roboto(bytes);
     rc_font font = build(bytes, desc_of((rc_view_codepoint_range) {0}, 24.0f), &fix->arena, fix->scratch).font;
     float scale = 24.0f / (float)ttf.units_per_em;
@@ -521,7 +512,7 @@ RC_TEST_STEP(font, the_spread_is_an_eighth_of_the_size, fix)
 {
     static const float sizes[] = {8.0f, 16.0f, 16.5f, 17.0f, 40.0f};
     static const float spreads[] = {2.0f, 2.0f, 3.0f, 3.0f, 5.0f};
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
 
     for (uint32_t i = 0; i < RC_COUNT(sizes); i++) {
         rc_font font = build(bytes, desc_of((rc_view_codepoint_range) {0}, sizes[i]), &fix->arena, fix->scratch).font;
@@ -534,7 +525,7 @@ RC_TEST_STEP(font, the_spread_is_an_eighth_of_the_size, fix)
 // A space moves the pen on but draws nothing; .notdef draws its box.
 RC_TEST_STEP(font, a_space_has_no_quads, fix)
 {
-    rc_font font = build(load_roboto(&fix->data), (rc_font_desc) {0}, &fix->arena, fix->scratch).font;
+    rc_font font = build(rc_font_roboto(), (rc_font_desc) {0}, &fix->arena, fix->scratch).font;
     uint32_t space = rc_font_find(&font, ' ');
 
     RC_CHECK(rc_font_quads(&font, space).num, ==, 0u);
@@ -550,7 +541,7 @@ RC_TEST_STEP(font, rectangles_hold_their_glyphs_fields, fix)
 {
     static const uint32_t codepoints[] = {'a', 'g', 'R', 'S', '8', '&', '@', '%', 0x20ac};
     static const rc_codepoint_range latin[] = {RC_CODEPOINTS_WINDOWS_1252};
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
     rc_ttf ttf = roboto(bytes);
     rc_font_result built = build(bytes, desc_of((rc_view_codepoint_range) RC_VIEW(latin), 32.0f), &fix->arena, fix->scratch);
     rc_mat22f flip = flip_at(&ttf, 32.0f);
@@ -572,7 +563,7 @@ RC_TEST_STEP(font, rectangles_hold_their_glyphs_fields, fix)
 RC_TEST_STEP(font, rectangles_keep_their_distance, fix)
 {
     static const rc_codepoint_range latin[] = {RC_CODEPOINTS_LATIN_1};
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
     rc_font_desc desc = {.size = 20.0f, .codepoints = RC_VIEW(latin), .gap = 5};
     rc_font_result built = build(bytes, desc, &fix->arena, fix->scratch);
 
@@ -588,7 +579,7 @@ RC_TEST_STEP(font, rectangles_keep_their_distance, fix)
 RC_TEST_STEP(font, composites_share_their_parts_rectangles, fix)
 {
     static const rc_codepoint_range latin[] = {RC_CODEPOINTS_LATIN_1};
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
     rc_ttf ttf = roboto(bytes);
     rc_font font = build(bytes, desc_of((rc_view_codepoint_range) RC_VIEW(latin), 16.0f), &fix->arena, fix->scratch).font;
     rc_view_font_quad quads = rc_font_quads(&font, rc_font_find(&font, CODEPOINT_E_ACUTE));
@@ -664,7 +655,7 @@ static bool draws_parts(rc_view_bytes bytes, uint32_t codepoint, float size, rc_
 // rasterised stretched, not the bar's.
 RC_TEST_STEP(font, a_stretched_part_gets_its_own_rectangle, fix)
 {
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
     rc_ttf ttf = roboto(bytes);
     rc_ttf_parts_result parts = rc_ttf_parts(&ttf, rc_ttf_glyph(&ttf, CODEPOINT_EN_DASH), &fix->arena, fix->scratch);
     rc_ttf_part bar = rc_view_ttf_part_get(parts.parts, 0);
@@ -679,7 +670,7 @@ RC_TEST_STEP(font, a_stretched_part_gets_its_own_rectangle, fix)
 // Three stretched bars in one glyph get a rectangle each, in order.
 RC_TEST_STEP(font, stretched_parts_keep_their_order, fix)
 {
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
     rc_ttf ttf = roboto(bytes);
     rc_ttf_parts_result parts = rc_ttf_parts(&ttf, rc_ttf_glyph(&ttf, CODEPOINT_THREE_DASHES), &fix->arena, fix->scratch);
 
@@ -692,7 +683,7 @@ RC_TEST_STEP(font, stretched_parts_keep_their_order, fix)
 // that way, and the moved one shares its glyph's own.
 RC_TEST_STEP(font, turned_and_flipped_parts_get_their_own_rectangles, fix)
 {
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
     rc_ttf ttf = roboto(bytes);
     rc_ttf_parts_result turned = rc_ttf_parts(&ttf, rc_ttf_glyph(&ttf, CODEPOINT_TURNED_COMMA), &fix->arena, fix->scratch);
     rc_ttf_parts_result flipped = rc_ttf_parts(&ttf, rc_ttf_glyph(&ttf, CODEPOINT_MIRRORED), &fix->arena, fix->scratch);
@@ -801,7 +792,7 @@ static rc_view_bytes without_unicode(rc_view_bytes font, rc_arena *arena)
 // the arena as it was.
 RC_TEST_STEP(font, broken_tables_are_errors, fix)
 {
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
     rc_view_bytes no_em = with_u16(bytes, table_offset(bytes, TAG_HEAD) + 18, 0, &fix->data);
     rc_view_bytes no_unicode = without_unicode(bytes, &fix->data);
     rc_arena_mark arena = rc_arena_save(&fix->arena);
@@ -818,7 +809,7 @@ RC_TEST_STEP(font, broken_tables_are_errors, fix)
 RC_TEST_STEP(font, a_malformed_glyph_is_left_out, fix)
 {
     static const rc_codepoint_range latin[] = {RC_CODEPOINTS_LATIN_1};
-    rc_view_bytes broken = with_broken(load_roboto(&fix->data), GLYPH_E, &fix->data);
+    rc_view_bytes broken = with_broken(rc_font_roboto(), GLYPH_E, &fix->data);
     rc_ttf ttf = roboto(broken);
     rc_ttf_outline_result outline = rc_ttf_outline(&ttf, GLYPH_E, rc_mat23f_make_identity(), &fix->arena, fix->scratch);
     rc_font font = build(broken, desc_of((rc_view_codepoint_range) RC_VIEW(latin), 16.0f), &fix->arena, fix->scratch).font;
@@ -834,7 +825,7 @@ RC_TEST_STEP(font, a_malformed_glyph_is_left_out, fix)
 // A malformed .notdef still moves the pen on, but draws nothing.
 RC_TEST_STEP(font, a_malformed_notdef_draws_nothing, fix)
 {
-    rc_view_bytes broken = with_broken(load_roboto(&fix->data), 0, &fix->data);
+    rc_view_bytes broken = with_broken(rc_font_roboto(), 0, &fix->data);
     rc_ttf ttf = roboto(broken);
     rc_font font = build(broken, (rc_font_desc) {0}, &fix->arena, fix->scratch).font;
 
@@ -850,7 +841,7 @@ RC_TEST_STEP(font, a_malformed_notdef_draws_nothing, fix)
 RC_TEST_STEP(font, the_atlas_is_the_smallest_that_fits, fix)
 {
     static const rc_codepoint_range latin[] = {RC_CODEPOINTS_LATIN_1};
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
     rc_font_desc desc = desc_of((rc_view_codepoint_range) RC_VIEW(latin), 48.0f);
     rc_font font = build(bytes, desc, &fix->arena, fix->scratch).font;
     rc_vec2i size = font.atlas_size;
@@ -866,7 +857,7 @@ RC_TEST_STEP(font, the_atlas_is_the_smallest_that_fits, fix)
 RC_TEST_STEP(font, an_atlas_size_given_is_kept, fix)
 {
     rc_font_desc desc = {.atlas_size = rc_vec2i_make(300, 200)};
-    rc_font_result built = build(load_roboto(&fix->data), desc, &fix->arena, fix->scratch);
+    rc_font_result built = build(rc_font_roboto(), desc, &fix->arena, fix->scratch);
 
     RC_CHECK(built.font.atlas_size.x, ==, 300);
     RC_CHECK(built.font.atlas_size.y, ==, 200);
@@ -880,7 +871,7 @@ RC_TEST_STEP(font, an_atlas_size_given_is_kept, fix)
 // all of a font this small, so where things are in it can be compared.
 RC_TEST_STEP(font, dropping_the_atlas_keeps_the_font, fix)
 {
-    rc_font_result built = build(load_roboto(&fix->data), (rc_font_desc) {0}, &fix->arena, fix->scratch);
+    rc_font_result built = build(rc_font_roboto(), (rc_font_desc) {0}, &fix->arena, fix->scratch);
     uint32_t tables_hash = hash_tables(built.font);
     const uint8_t *reused = refill_from(&fix->arena, built.atlas_mark, built.atlas.pixels.num);
 
@@ -897,7 +888,7 @@ RC_TEST_STEP(font, dropping_the_atlas_keeps_the_font, fix)
 RC_TEST_STEP(font, fonts_can_share_an_arena, fix)
 {
     static const rc_codepoint_range digits[] = {{'0', '9'}};
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
     rc_font_desc ascii = {0};
     rc_font_desc numbers = desc_of((rc_view_codepoint_range) RC_VIEW(digits), 24.0f);
     rc_font_result first = build(bytes, ascii, &fix->arena, fix->scratch);
@@ -922,7 +913,7 @@ RC_TEST_STEP(font, fonts_can_share_an_arena, fix)
 // are an error that leaves the arena as it was.
 RC_TEST_STEP(font, glyphs_too_big_are_an_error, fix)
 {
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
     rc_font_desc cramped = {.atlas_size = rc_vec2i_make(16, 16)};
     rc_font_desc huge = {.size = (float)RC_FONT_MAX_SIZE};
     rc_arena_mark arena = rc_arena_save(&fix->arena);
@@ -943,7 +934,7 @@ RC_TEST_STEP(font, glyphs_too_big_are_an_error, fix)
 RC_TEST_STEP(font, the_automatic_atlas_stops_at_its_largest, fix)
 {
     static const rc_codepoint_range three[] = {{'I', 'I'}, {'l', 'l'}, {'1', '1'}};
-    rc_view_bytes bytes = load_roboto(&fix->data);
+    rc_view_bytes bytes = rc_font_roboto();
     rc_font_desc desc = desc_of((rc_view_codepoint_range) RC_VIEW(three), 7000.0f);
     rc_arena_mark arena = rc_arena_save(&fix->arena);
     rc_font_result built = rc_font_make(bytes, &desc, &fix->arena, fix->scratch);
@@ -970,12 +961,24 @@ RC_TEST_STEP(font, what_is_not_a_font_is_an_error, fix)
 
 // ---- every target alike ----
 
+// The font built in is the whole of fonts/Roboto-Regular.ttf.
+RC_TEST_STEP(font, the_built_in_font_is_whole, fix)
+{
+    (void)fix;
+
+    rc_view_bytes bytes = rc_font_roboto();
+
+    RC_CHECK(bytes.num, ==, 305972u);
+    RC_CHECK(rc_hash_bytes(bytes.data, bytes.num), ==, 4164935625u);
+}
+
+
 // Windows-1252 at 32 pixels per em, tables and atlas, the same bits on every target.
 RC_TEST_STEP(font, roboto_is_the_same_everywhere, fix)
 {
     static const rc_codepoint_range latin[] = {RC_CODEPOINTS_WINDOWS_1252};
     rc_font_result built =
-        build(load_roboto(&fix->data), desc_of((rc_view_codepoint_range) RC_VIEW(latin), 32.0f), &fix->arena, fix->scratch);
+        build(rc_font_roboto(), desc_of((rc_view_codepoint_range) RC_VIEW(latin), 32.0f), &fix->arena, fix->scratch);
 
     RC_CHECK(built.font.atlas_size.x, ==, 512);
     RC_CHECK(built.font.atlas_size.y, ==, 256);

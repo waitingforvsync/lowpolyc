@@ -385,13 +385,12 @@ Steps, each followed by an adversarial review:
 
 - **8a. The header and a sample** (`examples/text`), before building either
   half.
-- **8b. Layout**, and Roboto built in, tested without a GPU. Its licence is
-  copied into the site that CI publishes, as the sample's page has the font in
-  it.
-- **8c. Drawing**: the shader and the renderer, natively and on wasm, with
-  pixel tests. Before it, a render pass's descriptor moves out of
+- **8b. Layout**, and Roboto built in, tested without a GPU.
+- **8c. Drawing**: first a render pass's descriptor moves out of
   `rc_gl_command` into an array beside the commands, as its 452 bytes make each
-  of them 456.
+  of them 456. Then the shader and the renderer, natively and on wasm, with
+  pixel tests. The sample joins the build, and as its page has Roboto in it,
+  the font's licence is copied into the site that CI publishes.
 - **8d. A demo in lowpoly.**
 - **8e. A look at quality**: whether the rounding of sharp corners shows at
   normal sizes, small text, dark text on light as well as light on dark (as

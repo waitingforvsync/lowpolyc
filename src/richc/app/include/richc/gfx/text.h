@@ -51,7 +51,7 @@ typedef struct rc_text_quad {
 typedef struct rc_text_pen {
     rc_vec2f origin;      // where the first line's baseline starts; the other lines start below it
     rc_vec2f offset;      // how far the pen is from the origin, on the baseline of its line
-    float size;           // pixels per em; 0 is the size the font was built for
+    float size;           // pixels per em, never negative; 0 is the size the font was built for
     rc_gfx_color color;   // linear, and not multiplied by its alpha; {0} can't be seen
 } rc_text_pen;
 
@@ -59,15 +59,16 @@ typedef struct rc_text_pen {
 // takes the pen to the start of the next line, down by the font's ascent, descent and line gap at
 // the pen's size then, so set the size of bigger text before the newline that leads to it. A
 // carriage return does nothing. Any other character, a tab included, draws as the font's glyph for
-// it, or as .notdef if it has none, as malformed UTF-8 does. A font of {0} draws nothing, and
-// leaves the pen where it is.
+// it, or as .notdef if it has none. Malformed UTF-8 draws as U+FFFD, the replacement character,
+// would, so as .notdef unless the font was built with it. A font of {0} draws nothing, and leaves
+// the pen where it is.
 void rc_text_append(rc_array_text_quad *quads, rc_text_pen *pen, const rc_font *font, rc_str text, rc_arena *arena);
 
 // The box text's lines fill at size (0: the font's own), relative to the origin of a pen that
 // starts with it: as wide as its widest line, and from the first line's ascent to the last one's
 // descent. Widths are how far the pen moves, so spaces at a line's end count. A newline always
 // starts another line, even at the end, and no text at all is one line of no width. A few glyphs
-// may reach outside the box.
+// may reach outside the box. A font of {0} has a box of {0}.
 rc_box2f rc_text_bounds(const rc_font *font, rc_str text, float size);
 
 // ---- drawing ----

@@ -9,7 +9,7 @@
 
 #include <float.h>
 
-#include "richc/file.h"
+#include "richc/font/roboto.h"
 #include "richc/hash.h"
 #include "richc/test.h"
 
@@ -347,15 +347,6 @@ static bool is_row_outside(rc_image image, int32_t y)
     }
 
     return true;
-}
-
-
-// Roboto's bytes, or {0} if they can't be loaded.
-static rc_view_bytes load_roboto(rc_arena *arena)
-{
-    rc_file_load_binary_result loaded = rc_file_load_binary(RC_STR("data/fonts/Roboto-Regular.ttf"), 0, arena);
-
-    return loaded.error == RC_FILE_ERROR_NONE ? loaded.contents.view : (rc_view_bytes) {0};
 }
 
 
@@ -752,7 +743,7 @@ RC_TEST_STEP(sdf, points_are_points, fix)
 RC_TEST_STEP(sdf, roboto_glyphs, fix)
 {
     static const uint32_t codepoints[] = {'a', 'g', 'R', 'S', '8', '&', '@', '%', 0x20ac};
-    rc_ttf_result parsed = rc_ttf_parse(load_roboto(&fix->arena));
+    rc_ttf_result parsed = rc_ttf_parse(rc_font_roboto());
     float scale = 32.0f / 2048.0f;
     float spread = 4.0f;
     uint32_t hash = 0;

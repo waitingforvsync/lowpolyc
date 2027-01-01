@@ -13,6 +13,7 @@ add_executable(richc_app_test
     test_keys.c
     test_loop.c
     test_sdf.c
+    test_text.c
     test_ttf.c
 )
 rc_add_shaders(richc_app_test shaders/blend.wgsl shaders/dimensions.wgsl shaders/solid.wgsl shaders/texture.wgsl)
@@ -20,14 +21,6 @@ rc_add_shaders(richc_app_test shaders/blend.wgsl shaders/dimensions.wgsl shaders
 # The tests reach richc_app's private headers
 target_include_directories(richc_app_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 target_link_libraries(richc_app_test PRIVATE richc_app richc_test)
-
-# Bundled fixtures are staged next to the test binary, before the tests run
-add_custom_command(
-    TARGET richc_app_test POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/data
-        $<TARGET_FILE_DIR:richc_app_test>/data
-    VERBATIM
-)
 
 # ---- run tests as a post-build step ----
 

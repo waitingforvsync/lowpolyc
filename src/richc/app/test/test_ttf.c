@@ -8,11 +8,11 @@
 
 #include "richc/array/f32.h"
 #include "richc/array/i32.h"
-#include "richc/file.h"
+#include "richc/font/roboto.h"
 #include "richc/random.h"
 #include "richc/test.h"
 
-// Each test builds or loads its fonts in one arena, with another for scratch.
+// Each test builds its fonts in one arena, with another for scratch.
 RC_TEST_GROUP_DATA(ttf) {
     rc_arena arena;
     rc_arena scratch;
@@ -102,19 +102,10 @@ enum {
 
 // ---- helpers ----
 
-// Roboto's bytes, or {0} if they can't be loaded.
-static rc_view_bytes load_roboto(rc_arena *arena)
-{
-    rc_file_load_binary_result loaded = rc_file_load_binary(RC_STR("data/fonts/Roboto-Regular.ttf"), 0, arena);
-
-    return loaded.error == RC_FILE_ERROR_NONE ? loaded.contents.view : (rc_view_bytes) {0};
-}
-
-
 // Roboto, parsed.
-static rc_ttf roboto(rc_arena *arena)
+static rc_ttf roboto(void)
 {
-    rc_ttf_result parsed = rc_ttf_parse(load_roboto(arena));
+    rc_ttf_result parsed = rc_ttf_parse(rc_font_roboto());
 
     RC_CHECK(parsed.error, ==, (uint8_t)RC_TTF_ERROR_NONE);
     return parsed.ttf;
@@ -903,7 +894,9 @@ static uint32_t glyph_holding(const rc_ttf *ttf, rc_view_bytes font, uint32_t at
 
 RC_TEST_STEP(ttf, roboto_parses, fix)
 {
-    rc_ttf ttf = roboto(&fix->arena);
+    (void)fix;
+
+    rc_ttf ttf = roboto();
 
     RC_CHECK(ttf.units_per_em, ==, 2048);
     RC_CHECK(ttf.ascent, ==, 1900);
@@ -918,7 +911,9 @@ RC_TEST_STEP(ttf, roboto_parses, fix)
 
 RC_TEST_STEP(ttf, roboto_maps_codepoints, fix)
 {
-    rc_ttf ttf = roboto(&fix->arena);
+    (void)fix;
+
+    rc_ttf ttf = roboto();
 
     RC_CHECK(rc_ttf_glyph(&ttf, 'A'), ==, 38u);
     RC_CHECK(rc_ttf_glyph(&ttf, 'o'), ==, 84u);
@@ -934,7 +929,9 @@ RC_TEST_STEP(ttf, roboto_maps_codepoints, fix)
 
 RC_TEST_STEP(ttf, roboto_advances, fix)
 {
-    rc_ttf ttf = roboto(&fix->arena);
+    (void)fix;
+
+    rc_ttf ttf = roboto();
 
     RC_CHECK(rc_ttf_advance(&ttf, 38), ==, 1336);
     RC_CHECK(rc_ttf_advance(&ttf, 5), ==, 508);
@@ -945,7 +942,7 @@ RC_TEST_STEP(ttf, roboto_advances, fix)
 
 RC_TEST_STEP(ttf, a_simple_glyph_is_its_own_part, fix)
 {
-    rc_ttf ttf = roboto(&fix->arena);
+    rc_ttf ttf = roboto();
 
     RC_CHECK_TRUE(is_one_part(&ttf, 38, 38, rc_mat23f_make_identity(), &fix->arena, fix->scratch));
 }
@@ -955,7 +952,7 @@ RC_TEST_STEP(ttf, a_simple_glyph_is_its_own_part, fix)
 // and HarfBuzz move it.
 RC_TEST_STEP(ttf, a_glyph_sits_at_its_left_side_bearing, fix)
 {
-    rc_ttf ttf = roboto(&fix->arena);
+    rc_ttf ttf = roboto();
 
     RC_CHECK_TRUE(is_one_part(&ttf, 11, 11, move(-1, 0), &fix->arena, fix->scratch));
 }
@@ -963,7 +960,7 @@ RC_TEST_STEP(ttf, a_glyph_sits_at_its_left_side_bearing, fix)
 
 RC_TEST_STEP(ttf, a_space_has_no_parts_or_edges, fix)
 {
-    rc_ttf ttf = roboto(&fix->arena);
+    rc_ttf ttf = roboto();
 
     RC_CHECK(parts_of(&ttf, 5, &fix->arena, fix->scratch).num, ==, 0u);
     RC_CHECK(outline_of(&ttf, 5, &fix->arena, fix->scratch).num, ==, 0u);
@@ -973,7 +970,7 @@ RC_TEST_STEP(ttf, a_space_has_no_parts_or_edges, fix)
 // e with an acute accent is e, and the accent moved right.
 RC_TEST_STEP(ttf, an_accented_letter_is_its_letter_and_accent, fix)
 {
-    rc_ttf ttf = roboto(&fix->arena);
+    rc_ttf ttf = roboto();
     rc_view_ttf_part parts = parts_of(&ttf, 2289, &fix->arena, fix->scratch);
 
     RC_CHECK(parts.num, ==, 2u);
@@ -988,7 +985,7 @@ RC_TEST_STEP(ttf, an_accented_letter_is_its_letter_and_accent, fix)
 // by its left side bearing; the combining comma above is a comma turned upside down.
 RC_TEST_STEP(ttf, scaled_and_turned_components, fix)
 {
-    rc_ttf ttf = roboto(&fix->arena);
+    rc_ttf ttf = roboto();
     rc_mat23f stretched = transform(19661.0f / 16384.0f, 0, 0, 1, -41, 0);
 
     RC_CHECK_TRUE(is_one_part(&ttf, rc_ttf_glyph(&ttf, 0x2013), 1338, stretched, &fix->arena, fix->scratch));
@@ -999,7 +996,7 @@ RC_TEST_STEP(ttf, scaled_and_turned_components, fix)
 // A simple glyph's points are its header's box, which Roboto computes exactly.
 RC_TEST_STEP(ttf, an_outline_bounds_its_points, fix)
 {
-    rc_ttf ttf = roboto(&fix->arena);
+    rc_ttf ttf = roboto();
     rc_ttf_outline_result a = rc_ttf_outline(&ttf, 38, rc_mat23f_make_identity(), &fix->arena, fix->scratch);
     rc_ttf_outline_result o = rc_ttf_outline(&ttf, 84, rc_mat23f_make_identity(), &fix->arena, fix->scratch);
 
@@ -1013,8 +1010,8 @@ RC_TEST_STEP(ttf, an_outline_bounds_its_points, fix)
 // Every glyph Latin-1 maps to reads, and every outline closes.
 RC_TEST_STEP(ttf, latin_1_outlines_close, fix)
 {
-    rc_ttf ttf = roboto(&fix->arena);
-    rc_arena_mark loaded = rc_arena_save(&fix->arena);
+    rc_ttf ttf = roboto();
+    rc_arena_mark start = rc_arena_save(&fix->arena);
 
     for (uint32_t codepoint = 0x20; codepoint < 0x100; codepoint++) {
         rc_view_ttf_part parts = parts_of(&ttf, rc_ttf_glyph(&ttf, codepoint), &fix->arena, fix->scratch);
@@ -1027,7 +1024,7 @@ RC_TEST_STEP(ttf, latin_1_outlines_close, fix)
             RC_CHECK_TRUE(is_closed(outline.edges));
         }
 
-        rc_arena_restore(&fix->arena, loaded);
+        rc_arena_restore(&fix->arena, start);
     }
 }
 
@@ -1035,7 +1032,7 @@ RC_TEST_STEP(ttf, latin_1_outlines_close, fix)
 // An outline under a transform is the transform of the outline.
 RC_TEST_STEP(ttf, an_outline_follows_its_transform, fix)
 {
-    rc_ttf ttf = roboto(&fix->arena);
+    rc_ttf ttf = roboto();
     rc_mat23f flip = transform(0.5f, 0, 0, -0.5f, 3, 1000);
     rc_view_ttf_edge plain = outline_of(&ttf, 84, &fix->arena, fix->scratch);
     rc_ttf_outline_result moved = rc_ttf_outline(&ttf, 84, flip, &fix->arena, fix->scratch);
@@ -1559,7 +1556,7 @@ RC_TEST_STEP(ttf, corruption_is_safe, fix)
 // the glyph whose bytes it lands in, as well as the first few glyphs.
 RC_TEST_STEP(ttf, damaged_roboto_is_safe, fix)
 {
-    rc_view_bytes font = load_roboto(&fix->arena);
+    rc_view_bytes font = rc_font_roboto();
     rc_ttf intact = rc_ttf_parse(font).ttf;
     rc_array_bytes copy = rc_array_bytes_from_view(font, 0, &fix->arena);
     rc_random random = rc_random_make(11);
