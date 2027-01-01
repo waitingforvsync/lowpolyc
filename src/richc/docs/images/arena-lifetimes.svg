@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 232" width="720" height="232" role="img">
+  <title>Three arenas, each with a different lifetime</title>
+  <style>
+    text { font: 14px system-ui, "Segoe UI", Helvetica, Arial, sans-serif; fill: #2b2d42; }
+    .code { font: 13px ui-monospace, Consolas, "DejaVu Sans Mono", monospace; }
+    .small { font-size: 12px; fill: #6c757d; }
+    .bold { font-weight: 600; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .card { fill: #fffdf8; stroke: #e5e0d5; }
+    .box { stroke: #2b2d42; stroke-width: 1.5; }
+    .blue { fill: #a9d6f5; }
+    .yellow { fill: #ffe08a; }
+    .green { fill: #b5e2b0; }
+    .pink { fill: #f9b4ab; }
+    .grey { fill: #c9ced6; }
+    .white { fill: #ffffff; }
+    .free { fill: #f4f1ea; stroke: #a8a294; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .ghost { opacity: 0.35; }
+    .line { fill: none; stroke: #2b2d42; stroke-width: 1.5; }
+    .hot { fill: none; stroke: #d6455d; stroke-width: 2; }
+    .hottext { fill: #d6455d; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2b2d42"/>
+    </marker>
+    <marker id="hotarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#d6455d"/>
+    </marker>
+  </defs>
+  <rect class="card" x="0.5" y="0.5" width="719" height="231" rx="10"/>
+
+  <text class="code bold" x="24" y="39">app</text>
+  <text class="small" x="24" y="56">made once</text>
+  <text class="code bold" x="24" y="95">level</text>
+  <text class="small" x="24" y="112">one per level</text>
+  <text class="code bold" x="24" y="151">frame</text>
+  <text class="small" x="24" y="168">reset every frame</text>
+  <rect class="box blue" x="150" y="24" width="546" height="34" rx="3"/>
+  <text class="mid" x="423" y="46">window, settings, fonts</text>
+  <rect class="box yellow" x="168" y="80" width="210" height="34" rx="3"/>
+  <text class="mid" x="273" y="102">level 1</text>
+  <rect class="box yellow" x="396" y="80" width="120" height="34" rx="3"/>
+  <text class="mid" x="456" y="102">level 2</text>
+  <rect class="box yellow" x="534" y="80" width="140" height="34" rx="3"/>
+  <text class="mid" x="604" y="102">level 3</text>
+  <rect class="box green" x="168" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="183" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="198" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="213" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="228" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="243" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="258" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="273" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="288" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="303" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="318" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="333" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="348" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="363" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="396" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="411" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="426" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="441" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="456" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="471" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="486" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="501" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="534" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="549" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="564" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="579" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="594" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="609" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="624" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="639" y="136" width="11" height="34" rx="3"/>
+  <rect class="box green" x="654" y="136" width="11" height="34" rx="3"/>
+  <path class="line" d="M150 196 H694" marker-end="url(#arrow)"/>
+  <text class="end small" x="696" y="216">time</text>
+</svg>

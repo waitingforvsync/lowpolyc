@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 196" width="720" height="196" role="img">
+  <title>A malloc heap has headers and gaps; an arena has neither</title>
+  <style>
+    text { font: 14px system-ui, "Segoe UI", Helvetica, Arial, sans-serif; fill: #2b2d42; }
+    .code { font: 13px ui-monospace, Consolas, "DejaVu Sans Mono", monospace; }
+    .small { font-size: 12px; fill: #6c757d; }
+    .bold { font-weight: 600; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .card { fill: #fffdf8; stroke: #e5e0d5; }
+    .box { stroke: #2b2d42; stroke-width: 1.5; }
+    .blue { fill: #a9d6f5; }
+    .yellow { fill: #ffe08a; }
+    .green { fill: #b5e2b0; }
+    .pink { fill: #f9b4ab; }
+    .grey { fill: #c9ced6; }
+    .white { fill: #ffffff; }
+    .free { fill: #f4f1ea; stroke: #a8a294; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .ghost { opacity: 0.35; }
+    .line { fill: none; stroke: #2b2d42; stroke-width: 1.5; }
+    .hot { fill: none; stroke: #d6455d; stroke-width: 2; }
+    .hottext { fill: #d6455d; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2b2d42"/>
+    </marker>
+    <marker id="hotarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#d6455d"/>
+    </marker>
+  </defs>
+  <rect class="card" x="0.5" y="0.5" width="719" height="195" rx="10"/>
+
+  <text class="bold" x="24" y="34">A malloc heap, after a while</text>
+  <rect class="box grey" x="24" y="48" width="9" height="38" rx="3"/>
+  <rect class="box blue" x="33" y="48" width="41" height="38" rx="3"/>
+  <rect class="free" x="74" y="48" width="34" height="38" rx="3"/>
+  <rect class="box grey" x="108" y="48" width="9" height="38" rx="3"/>
+  <rect class="box yellow" x="117" y="48" width="75" height="38" rx="3"/>
+  <rect class="box grey" x="192" y="48" width="9" height="38" rx="3"/>
+  <rect class="box green" x="201" y="48" width="31" height="38" rx="3"/>
+  <rect class="free" x="232" y="48" width="58" height="38" rx="3"/>
+  <rect class="box grey" x="290" y="48" width="9" height="38" rx="3"/>
+  <rect class="box blue" x="299" y="48" width="57" height="38" rx="3"/>
+  <rect class="free" x="356" y="48" width="22" height="38" rx="3"/>
+  <rect class="box grey" x="378" y="48" width="9" height="38" rx="3"/>
+  <rect class="box yellow" x="387" y="48" width="27" height="38" rx="3"/>
+  <rect class="box grey" x="414" y="48" width="9" height="38" rx="3"/>
+  <rect class="box pink" x="423" y="48" width="63" height="38" rx="3"/>
+  <rect class="free" x="486" y="48" width="46" height="38" rx="3"/>
+  <rect class="box grey" x="532" y="48" width="9" height="38" rx="3"/>
+  <rect class="box blue" x="541" y="48" width="31" height="38" rx="3"/>
+  <rect class="box grey" x="572" y="48" width="9" height="38" rx="3"/>
+  <rect class="box green" x="581" y="48" width="49" height="38" rx="3"/>
+  <rect class="free" x="630" y="48" width="66" height="38" rx="3"/>
+  <text class="bold" x="24" y="128">The same things in an arena</text>
+  <rect class="box blue" x="24" y="142" width="41" height="38" rx="3"/>
+  <rect class="box yellow" x="65" y="142" width="75" height="38" rx="3"/>
+  <rect class="box green" x="140" y="142" width="31" height="38" rx="3"/>
+  <rect class="box blue" x="171" y="142" width="57" height="38" rx="3"/>
+  <rect class="box yellow" x="228" y="142" width="27" height="38" rx="3"/>
+  <rect class="box pink" x="255" y="142" width="63" height="38" rx="3"/>
+  <rect class="box blue" x="318" y="142" width="31" height="38" rx="3"/>
+  <rect class="box green" x="349" y="142" width="49" height="38" rx="3"/>
+  <rect class="free" x="398" y="142" width="298" height="38" rx="3"/>
+  <text class="mid small" x="547" y="166">free</text>
+  <rect class="box grey" x="520" y="20" width="16" height="16" rx="3"/>
+  <text class="small" x="543" y="33">header for each block</text>
+</svg>

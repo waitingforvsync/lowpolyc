@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 306" width="720" height="306" role="img">
+  <title>The page heap shared by every arena, and its free list</title>
+  <style>
+    text { font: 14px system-ui, "Segoe UI", Helvetica, Arial, sans-serif; fill: #2b2d42; }
+    .code { font: 13px ui-monospace, Consolas, "DejaVu Sans Mono", monospace; }
+    .small { font-size: 12px; fill: #6c757d; }
+    .bold { font-weight: 600; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .card { fill: #fffdf8; stroke: #e5e0d5; }
+    .box { stroke: #2b2d42; stroke-width: 1.5; }
+    .blue { fill: #a9d6f5; }
+    .yellow { fill: #ffe08a; }
+    .green { fill: #b5e2b0; }
+    .pink { fill: #f9b4ab; }
+    .grey { fill: #c9ced6; }
+    .white { fill: #ffffff; }
+    .free { fill: #f4f1ea; stroke: #a8a294; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .ghost { opacity: 0.35; }
+    .line { fill: none; stroke: #2b2d42; stroke-width: 1.5; }
+    .hot { fill: none; stroke: #d6455d; stroke-width: 2; }
+    .hottext { fill: #d6455d; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2b2d42"/>
+    </marker>
+    <marker id="hotarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#d6455d"/>
+    </marker>
+  </defs>
+  <rect class="card" x="0.5" y="0.5" width="719" height="305" rx="10"/>
+
+  <text x="24" y="32">Three arenas, A, B and C. Each square is a 64 KiB page</text>
+  <rect class="box grey" x="24" y="46" width="42" height="40" rx="3"/>
+  <text class="mid code" x="45" y="71">0</text>
+  <rect class="box blue" x="66" y="46" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="87" y="71">A</text>
+  <rect class="box blue" x="108" y="46" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="129" y="71">A</text>
+  <rect class="box yellow" x="150" y="46" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="171" y="71">B</text>
+  <rect class="box yellow" x="192" y="46" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="213" y="71">B</text>
+  <rect class="box yellow" x="234" y="46" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="255" y="71">B</text>
+  <rect class="box blue" x="276" y="46" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="297" y="71">A</text>
+  <rect class="box green" x="318" y="46" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="339" y="71">C</text>
+  <rect class="box green" x="360" y="46" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="381" y="71">C</text>
+  <rect class="box yellow" x="402" y="46" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="423" y="71">B</text>
+  <rect class="box blue" x="444" y="46" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="465" y="71">A</text>
+  <rect class="free" x="486" y="46" width="42" height="40" rx="3"/>
+  <rect class="free" x="528" y="46" width="42" height="40" rx="3"/>
+  <rect class="free" x="570" y="46" width="42" height="40" rx="3"/>
+  <rect class="free" x="612" y="46" width="42" height="40" rx="3"/>
+  <rect class="free" x="654" y="46" width="42" height="40" rx="3"/>
+  <path class="hot" d="M486 110 V88" marker-end="url(#hotarrow)"/>
+  <text class="code hottext" x="492" y="110">top of the heap</text>
+  <text x="24" y="148">Release B, and its two chunks go on the free list</text>
+  <rect class="box grey" x="24" y="162" width="42" height="40" rx="3"/>
+  <text class="mid code" x="45" y="187">0</text>
+  <rect class="box blue" x="66" y="162" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="87" y="187">A</text>
+  <rect class="box blue" x="108" y="162" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="129" y="187">A</text>
+  <rect class="free" x="150" y="162" width="42" height="40" rx="3"/>
+  <rect class="box grey" x="150" y="162" width="9" height="40" rx="3"/>
+  <text class="mid small" x="175" y="187">free</text>
+  <rect class="free" x="192" y="162" width="42" height="40" rx="3"/>
+  <text class="mid small" x="213" y="187">free</text>
+  <rect class="free" x="234" y="162" width="42" height="40" rx="3"/>
+  <text class="mid small" x="255" y="187">free</text>
+  <rect class="box blue" x="276" y="162" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="297" y="187">A</text>
+  <rect class="box green" x="318" y="162" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="339" y="187">C</text>
+  <rect class="box green" x="360" y="162" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="381" y="187">C</text>
+  <rect class="free" x="402" y="162" width="42" height="40" rx="3"/>
+  <rect class="box grey" x="402" y="162" width="9" height="40" rx="3"/>
+  <text class="mid small" x="427" y="187">free</text>
+  <rect class="box blue" x="444" y="162" width="42" height="40" rx="3"/>
+  <text class="mid bold" x="465" y="187">A</text>
+  <rect class="free" x="486" y="162" width="42" height="40" rx="3"/>
+  <rect class="free" x="528" y="162" width="42" height="40" rx="3"/>
+  <rect class="free" x="570" y="162" width="42" height="40" rx="3"/>
+  <rect class="free" x="612" y="162" width="42" height="40" rx="3"/>
+  <rect class="free" x="654" y="162" width="42" height="40" rx="3"/>
+  <path class="hot" d="M486 226 V204" marker-end="url(#hotarrow)"/>
+  <text class="code hottext" x="492" y="226">top of the heap</text>
+  <rect class="box white" x="24" y="250" width="86" height="32" rx="3"/>
+  <text class="mid code" x="67" y="271">free list</text>
+  <path class="line" d="M110 266 C140 266 154 250 154 204" marker-end="url(#arrow)"/>
+  <path class="line" d="M166 204 C176 262 406 262 406 204" marker-end="url(#arrow)"/>
+  <text class="mid small" x="286" y="268">next</text>
+</svg>

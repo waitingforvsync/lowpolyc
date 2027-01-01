@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 300" width="720" height="300" role="img">
+  <title>An arena each, or one arena shared</title>
+  <style>
+    text { font: 14px system-ui, "Segoe UI", Helvetica, Arial, sans-serif; fill: #2b2d42; }
+    .code { font: 13px ui-monospace, Consolas, "DejaVu Sans Mono", monospace; }
+    .small { font-size: 12px; fill: #6c757d; }
+    .bold { font-weight: 600; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .card { fill: #fffdf8; stroke: #e5e0d5; }
+    .box { stroke: #2b2d42; stroke-width: 1.5; }
+    .blue { fill: #a9d6f5; }
+    .yellow { fill: #ffe08a; }
+    .green { fill: #b5e2b0; }
+    .pink { fill: #f9b4ab; }
+    .grey { fill: #c9ced6; }
+    .white { fill: #ffffff; }
+    .free { fill: #f4f1ea; stroke: #a8a294; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .ghost { opacity: 0.35; }
+    .line { fill: none; stroke: #2b2d42; stroke-width: 1.5; }
+    .hot { fill: none; stroke: #d6455d; stroke-width: 2; }
+    .hottext { fill: #d6455d; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2b2d42"/>
+    </marker>
+    <marker id="hotarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#d6455d"/>
+    </marker>
+  </defs>
+  <rect class="card" x="0.5" y="0.5" width="719" height="299" rx="10"/>
+
+  <text class="bold" x="24" y="34">An arena each</text>
+  <text class="bold" x="400" y="34">One arena shared</text>
+  <rect class="box white" x="24" y="50" width="96" height="32" rx="3"/>
+  <text class="mid" x="72" y="71">thread 1</text>
+  <path class="line" d="M72 82 V112" marker-end="url(#arrow)"/>
+  <rect class="box blue" x="24" y="114" width="96" height="40" rx="3"/>
+  <text class="mid code" x="72" y="139">rc_arena</text>
+  <path class="line" stroke-dasharray="4 4" d="M72 154 V206" marker-end="url(#arrow)"/>
+  <rect class="box white" x="400" y="50" width="90" height="32" rx="3"/>
+  <text class="mid" x="445" y="71">thread 1</text>
+  <path class="hot" d="M445 82 L505 112" marker-end="url(#hotarrow)"/>
+  <rect class="box white" x="132" y="50" width="96" height="32" rx="3"/>
+  <text class="mid" x="180" y="71">thread 2</text>
+  <path class="line" d="M180 82 V112" marker-end="url(#arrow)"/>
+  <rect class="box yellow" x="132" y="114" width="96" height="40" rx="3"/>
+  <text class="mid code" x="180" y="139">rc_arena</text>
+  <path class="line" stroke-dasharray="4 4" d="M180 154 V206" marker-end="url(#arrow)"/>
+  <rect class="box white" x="500" y="50" width="90" height="32" rx="3"/>
+  <text class="mid" x="545" y="71">thread 2</text>
+  <path class="hot" d="M545 82 L545 112" marker-end="url(#hotarrow)"/>
+  <rect class="box white" x="240" y="50" width="96" height="32" rx="3"/>
+  <text class="mid" x="288" y="71">thread 3</text>
+  <path class="line" d="M288 82 V112" marker-end="url(#arrow)"/>
+  <rect class="box green" x="240" y="114" width="96" height="40" rx="3"/>
+  <text class="mid code" x="288" y="139">rc_arena</text>
+  <path class="line" stroke-dasharray="4 4" d="M288 154 V206" marker-end="url(#arrow)"/>
+  <rect class="box white" x="600" y="50" width="90" height="32" rx="3"/>
+  <text class="mid" x="645" y="71">thread 3</text>
+  <path class="hot" d="M645 82 L585 112" marker-end="url(#hotarrow)"/>
+  <rect class="box pink" x="24" y="208" width="312" height="22" rx="3"/>
+  <text class="mid small" x="180" y="224">lock</text>
+  <rect class="box grey" x="24" y="230" width="312" height="36" rx="3"/>
+  <text class="mid" x="180" y="253">page heap</text>
+  <text class="mid small" x="180" y="286">only visited when an arena needs more memory</text>
+  <rect class="box pink" x="400" y="114" width="290" height="22" rx="3"/>
+  <text class="mid small" x="545" y="130">lock</text>
+  <rect class="box blue" x="400" y="136" width="290" height="40" rx="3"/>
+  <text class="mid code" x="545" y="161">rc_arena</text>
+  <text class="mid small" x="545" y="198">every allocation takes the lock</text>
+  <path class="line" stroke-dasharray="4 4" d="M400 248 H338" marker-end="url(#arrow)"/>
+  <path class="line" stroke-dasharray="4 4" d="M660 176 V248 H400"/>
+</svg>
