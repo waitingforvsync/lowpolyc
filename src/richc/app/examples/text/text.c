@@ -1,11 +1,13 @@
 // text.c
 //
 // Text in richc's built-in font, in several sizes and colours, with a line that stays in the middle
-// of the window.
+// of the window, and the font's atlas, which all of it is drawn from.
 
 #include "richc/app/app.h"
 #include "richc/font/roboto.h"
 #include "richc/gfx/text.h"
+
+#include "shaders/atlas.wgsl.h"
 
 static const rc_gfx_color white = {1.0f, 1.0f, 1.0f, 1.0f};
 static const rc_gfx_color yellow = {1.0f, 0.6f, 0.05f, 1.0f};
@@ -17,8 +19,63 @@ static rc_font font;
 static rc_text_renderer renderer;
 static uint8_t view_format;  // rc_gfx_texture_format
 
+// What shows the atlas
+static rc_gfx_render_pipeline atlas_pipeline;
+static rc_gfx_buffer atlas_uniform_buffer;
+static rc_gfx_bind_group atlas_bind_group;
 
-// Build the font, and a renderer for it. Only the font's tables are kept.
+// atlas.wgsl's Uniforms.
+typedef struct atlas_uniforms {
+    rc_vec2f corner;
+    rc_vec2f target_size;
+} atlas_uniforms;
+
+
+// A texture of atlas, to show. The renderer has its own, to draw with.
+static rc_gfx_texture make_atlas_texture(rc_image atlas)
+{
+    rc_vec3i size = rc_vec3i_make(atlas.size.x, atlas.size.y, 1);
+    rc_gfx_texture texture = rc_gfx_texture_make(&(rc_gfx_texture_desc) {
+        .size = size,
+        .format = RC_GFX_TEXTURE_FORMAT_R8_UNORM,
+        .usage = RC_GFX_TEXTURE_USAGE_TEXTURE_BINDING | RC_GFX_TEXTURE_USAGE_COPY_DST,
+    });
+
+    rc_gfx_queue_write_texture(
+        (rc_gfx_texel_copy_texture_info) {.texture = texture},
+        atlas.pixels.view,
+        (rc_gfx_texel_copy_buffer_layout) {.bytes_per_row = atlas.stride},
+        size
+    );
+    return texture;
+}
+
+
+// Make what shows atlas.
+static void make_atlas_view(rc_image atlas)
+{
+    rc_gfx_shader_module module = rc_gfx_shader_module_make(&(rc_gfx_shader_module_desc) {.package = &atlas_wgsl});
+
+    atlas_pipeline = rc_gfx_render_pipeline_make(&(rc_gfx_render_pipeline_desc) {
+        .vertex = {.module = module},
+        .fragment = {.module = module, .targets = {{.format = view_format}}},
+        .primitive = {.topology = RC_GFX_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP},
+    });
+    atlas_uniform_buffer = rc_gfx_buffer_make(&(rc_gfx_buffer_desc) {
+        .size = sizeof(atlas_uniforms),
+        .usage = RC_GFX_BUFFER_USAGE_UNIFORM | RC_GFX_BUFFER_USAGE_COPY_DST,
+    });
+    atlas_bind_group = rc_gfx_bind_group_make(&(rc_gfx_bind_group_desc) {
+        .layout = rc_gfx_render_pipeline_bind_group_layout(atlas_pipeline, 0),
+        .entries = {
+            {.binding = 0, .resource = {.buffer = atlas_uniform_buffer}},
+            {.binding = 1, .resource = {.texture_view = rc_gfx_texture_view_make(make_atlas_texture(atlas), NULL)}},
+        },
+    });
+}
+
+
+// Build the font, a renderer for it, and what shows its atlas. Only the font's tables are kept.
 static void make_text(void)
 {
     static const rc_codepoint_range codepoints[] = {RC_CODEPOINTS_WINDOWS_1252};
@@ -28,6 +85,7 @@ static void make_text(void)
     RC_PANIC(built.error == RC_FONT_ERROR_NONE);
     font = built.font;
     renderer = rc_text_renderer_make(&font, built.atlas, view_format);
+    make_atlas_view(built.atlas);
     rc_arena_restore(&app_arena, built.atlas_mark);
 }
 
@@ -98,6 +156,21 @@ static void write_footer(rc_array_text_quad *quads, rc_vec2i size)
 }
 
 
+// Draw the atlas in the bottom right of the window, above the footer.
+static void draw_atlas(rc_gfx_render_pass pass, rc_vec2i size)
+{
+    atlas_uniforms uniforms = {
+        .corner = {(float)(size.x - font.atlas_size.x - 40), (float)(size.y - font.atlas_size.y - 60)},
+        .target_size = rc_vec2f_from_vec2i(size),
+    };
+
+    rc_gfx_queue_write_buffer(atlas_uniform_buffer, 0, rc_view_bytes_from_ptr((const uint8_t *)&uniforms, sizeof(uniforms)));
+    rc_gfx_render_pass_set_pipeline(pass, atlas_pipeline);
+    rc_gfx_render_pass_set_bind_group(pass, 0, atlas_bind_group);
+    rc_gfx_render_pass_draw(pass, 4, 1, 0, 0);
+}
+
+
 // Nothing moves, so sleep until the window changes.
 static rc_app_next update(void *user, uint64_t elapsed)
 {
@@ -129,13 +202,14 @@ static void render(void *user, rc_vec2i size, float fraction)
         }},
     });
 
+    draw_atlas(pass, size);
     rc_text_renderer_draw(&renderer, pass, quads.view, size);
     rc_gfx_render_pass_end(pass);
     rc_gfx_queue_submit(rc_gfx_command_encoder_finish(encoder));
 }
 
 
-// The renderer's GPU objects go with the device, which richc releases after this.
+// The GPU objects go with the device, which richc releases after this.
 static void deinit(void *user)
 {
     (void)user;
