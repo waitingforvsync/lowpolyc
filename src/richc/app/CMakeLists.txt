@@ -8,6 +8,7 @@ add_library(richc_app STATIC
     src/font/sdf.c
     src/font/ttf.c
     src/gfx/text.c
+    src/gfx/text_renderer.c
     src/image/image.c
     include/richc/app/app.h
     include/richc/app/keys.h
@@ -21,6 +22,7 @@ add_library(richc_app STATIC
     src/font/sdf.h
     src/font/ttf.h
     src/gfx/present.h
+    src/gfx/recorded.h
     src/platform/gl_context.h
 )
 
@@ -42,6 +44,7 @@ target_include_directories(richc_app PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
 # gfx.h makes shader modules from richc_shader's packages
 target_link_libraries(richc_app PUBLIC richc richc_shader)
+rc_add_shaders(richc_app src/gfx/text.wgsl)
 
 # One platform per target, chosen here rather than by #if
 if(RICHC_WASM)

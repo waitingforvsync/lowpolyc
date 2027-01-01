@@ -6,27 +6,29 @@
 // Encoders record commands rather than calling GL, and submit replays them, so work reaches GL in
 // the order WebGPU would run it. What WebGPU validates as commands are encoded is checked as they
 // are recorded; whether what they name is still alive is checked again at replay. A submitted
-// command array is kept for the next encoder to reuse, so steady frames allocate nothing.
+// recording's arrays are kept for the next encoder to reuse, so steady frames allocate nothing.
 
 #include "gfx/gl/backend.h"
 
+#include "gfx/recorded.h"
+
 // ---- encoders ----
 
-// An emptied command array to record into, or a new one if none are spare.
-static rc_array_gl_command rc_gl_take_spare_commands(void)
+// An emptied recording to record into, or a new one if none are spare.
+static rc_gl_recording rc_gl_take_spare_recording(void)
 {
-    if (rc_array_gl_command_list_is_empty(&rc_gl_the_backend.spare_commands)) {
-        return (rc_array_gl_command) {0};
+    if (rc_array_gl_recording_is_empty(&rc_gl_the_backend.spare_recordings)) {
+        return (rc_gl_recording) {0};
     }
 
-    return rc_array_gl_command_list_pop(&rc_gl_the_backend.spare_commands);
+    return rc_array_gl_recording_pop(&rc_gl_the_backend.spare_recordings);
 }
 
 
 rc_gfx_command_encoder rc_gfx_command_encoder_make(void)
 {
     rc_gl_backend *b = &rc_gl_the_backend;
-    rc_gl_encoder encoder = {.commands = rc_gl_take_spare_commands()};
+    rc_gl_encoder encoder = {.recording = rc_gl_take_spare_recording()};
 
     RC_ASSERT(b->initialised);
     return rc_genpool_gl_encoder_add(&b->encoders, encoder, &b->arena);
@@ -36,7 +38,7 @@ rc_gfx_command_encoder rc_gfx_command_encoder_make(void)
 // Record command on encoder e.
 static void rc_gl_record(rc_gl_encoder *e, rc_gl_command command)
 {
-    rc_array_gl_command_push(&e->commands, command, &rc_gl_the_backend.arena);
+    rc_array_gl_command_push(&e->recording.commands, command, &rc_gl_the_backend.arena);
 }
 
 
@@ -59,7 +61,7 @@ rc_gfx_command_buffer rc_gfx_command_encoder_finish(rc_gfx_command_encoder encod
 
     RC_ASSERT(!e.in_render_pass);
     rc_genpool_gl_encoder_remove(&b->encoders, encoder);
-    return rc_genpool_gl_command_buffer_add(&b->command_buffers, (rc_gl_command_buffer) {.commands = e.commands}, &b->arena);
+    return rc_genpool_gl_command_buffer_add(&b->command_buffers, (rc_gl_command_buffer) {.recording = e.recording}, &b->arena);
 }
 
 
@@ -200,12 +202,14 @@ rc_gfx_render_pass rc_gfx_command_encoder_begin_render_pass(rc_gfx_command_encod
 
     RC_ASSERT(!e->in_render_pass);
     RC_ASSERT(rc_gl_render_pass_desc_is_valid(desc));
-    rc_gl_record(e, (rc_gl_command) {.type = RC_GL_COMMAND_TYPE_BEGIN_RENDER_PASS, .begin_render_pass = *desc});
+
+    uint32_t index = rc_array_gl_render_pass_desc_push(&e->recording.passes, *desc, &rc_gl_the_backend.arena);
+
+    rc_gl_record(e, (rc_gl_command) {.type = RC_GL_COMMAND_TYPE_BEGIN_RENDER_PASS, .begin_render_pass = index});
 
     // Nothing set in an earlier pass carries over
     rc_gl_encoder pass = {
-        .commands = e->commands,
-        .pass_command = e->commands.num - 1,
+        .recording = e->recording,
         .attachments = rc_gl_attachment_formats(desc),
         .depth_format = rc_gl_view_format(desc->depth_stencil_attachment.view),
         .in_render_pass = true
@@ -246,7 +250,8 @@ static bool rc_gl_shows_attachment(rc_gfx_texture_view view, rc_gfx_texture_view
 // True if view, a bind group's, shows a mip that one of the attachments of e's pass draws to.
 static bool rc_gl_shows_any_attachment(const rc_gl_encoder *e, rc_gfx_texture_view view)
 {
-    const rc_gfx_render_pass_desc *desc = &rc_view_gl_command_at(e->commands.view, e->pass_command)->begin_render_pass;
+    rc_view_gl_render_pass_desc passes = e->recording.passes.view;
+    const rc_gfx_render_pass_desc *desc = rc_view_gl_render_pass_desc_at(passes, passes.num - 1);
 
     for (uint32_t i = 0; i < RC_GFX_MAX_COLOR_ATTACHMENTS; i++) {
         if (rc_gl_shows_attachment(view, desc->color_attachments[i].view)) {
@@ -291,20 +296,27 @@ void rc_gfx_render_pass_set_bind_group(rc_gfx_render_pass pass, uint32_t index, 
 void rc_gfx_render_pass_set_vertex_buffer(rc_gfx_render_pass pass, uint32_t slot, rc_gfx_buffer buffer, uint32_t offset, uint32_t size)
 {
     rc_gl_encoder *e = rc_gl_pass_encoder(pass);
-    rc_gl_buffer b = rc_genpool_gl_buffer_get(&rc_gl_the_backend.buffers, buffer);
+    rc_gl_buffer *b = rc_genpool_gl_buffer_at(&rc_gl_the_backend.buffers, buffer);
 
     RC_ASSERT(slot < RC_GFX_MAX_VERTEX_BUFFERS);
-    RC_ASSERT(b.usage & RC_GFX_BUFFER_USAGE_VERTEX);
-    RC_ASSERT(offset % 4 == 0 && offset <= b.size);
+    RC_ASSERT(b->usage & RC_GFX_BUFFER_USAGE_VERTEX);
+    RC_ASSERT(offset % 4 == 0 && offset <= b->size);
 
-    uint32_t bound = size ? size : b.size - offset;
+    uint32_t bound = size ? size : b->size - offset;
 
-    RC_ASSERT(bound <= b.size - offset);
+    RC_ASSERT(bound <= b->size - offset);
 
     rc_gl_set_vertex_buffer set = {.range = {.buffer = buffer, .offset = offset, .size = bound}, .slot = slot};
 
     rc_gl_record(e, (rc_gl_command) {.type = RC_GL_COMMAND_TYPE_SET_VERTEX_BUFFER, .set_vertex_buffer = set});
     e->vertex_buffers[slot] = set.range;
+    b->recorded_count++;
+}
+
+
+bool rc_gfx_buffer_is_recorded(rc_gfx_buffer buffer)
+{
+    return rc_genpool_gl_buffer_get(&rc_gl_the_backend.buffers, buffer).recorded_count > 0;
 }
 
 
@@ -653,6 +665,18 @@ static rc_gl_binding rc_gl_binding_at(const rc_gl_replay *r, rc_gl_binding_index
 }
 
 
+// Have draws read the vertex buffer set from now on, which is one fewer recorded use of it.
+static void rc_gl_replay_set_vertex_buffer(rc_gl_replay *r, rc_gl_set_vertex_buffer set)
+{
+    // A buffer released since it was recorded is caught here
+    rc_gl_buffer *buffer = rc_genpool_gl_buffer_at(&rc_gl_the_backend.buffers, set.range.buffer);
+
+    buffer->recorded_count--;
+    r->vertex_buffers[set.slot] = set.range;
+    r->vertex_arrays_set = false;
+}
+
+
 // Bind the texture and sampler that each of the pipeline's texture units needs. One read without a
 // sampler has none bound, as the texture then says itself how it is read.
 static void rc_gl_set_texture_units(rc_gl_replay *r)
@@ -694,10 +718,9 @@ static void rc_gl_set_vertex_arrays(rc_gl_replay *r)
             continue;
         }
 
-        // A buffer released since it was recorded is caught here. WebGPU refuses to submit work
-        // that uses a buffer still mapped.
         rc_gl_buffer buffer = rc_genpool_gl_buffer_get(&b->buffers, r->vertex_buffers[i].buffer);
 
+        // WebGPU refuses to submit work that uses a buffer still mapped
         RC_ASSERT(!buffer.mapping.contents.data);
         rc_glBindBuffer(GL_ARRAY_BUFFER, buffer.name);
         for (uint32_t a = 0; a < attributes; a++) {
@@ -765,12 +788,12 @@ static void rc_gl_end_render_pass(const rc_gfx_render_pass_desc *desc)
 }
 
 
-// Make the GL call one command stands for.
-static void rc_gl_replay_command(rc_gl_replay *r, const rc_gl_command *command)
+// Make the GL call one command stands for, of a recording with these passes.
+static void rc_gl_replay_command(rc_gl_replay *r, rc_view_gl_render_pass_desc passes, const rc_gl_command *command)
 {
     switch ((rc_gl_command_type)command->type) {
         case RC_GL_COMMAND_TYPE_BEGIN_RENDER_PASS:
-            rc_gl_begin_render_pass(r, &command->begin_render_pass);
+            rc_gl_begin_render_pass(r, rc_view_gl_render_pass_desc_at(passes, command->begin_render_pass));
             break;
 
         case RC_GL_COMMAND_TYPE_SET_PIPELINE:
@@ -782,8 +805,7 @@ static void rc_gl_replay_command(rc_gl_replay *r, const rc_gl_command *command)
             break;
 
         case RC_GL_COMMAND_TYPE_SET_VERTEX_BUFFER:
-            r->vertex_buffers[command->set_vertex_buffer.slot] = command->set_vertex_buffer.range;
-            r->vertex_arrays_set = false;
+            rc_gl_replay_set_vertex_buffer(r, command->set_vertex_buffer);
             break;
 
         case RC_GL_COMMAND_TYPE_SET_BLEND_CONSTANT:
@@ -811,18 +833,18 @@ static void rc_gl_replay_command(rc_gl_replay *r, const rc_gl_command *command)
 void rc_gfx_queue_submit(rc_gfx_command_buffer commands)
 {
     rc_gl_backend *b = &rc_gl_the_backend;
-    rc_array_gl_command recorded = rc_genpool_gl_command_buffer_get(&b->command_buffers, commands).commands;
+    rc_gl_recording recorded = rc_genpool_gl_command_buffer_get(&b->command_buffers, commands).recording;
     rc_gl_replay replay = {0};
 
     rc_genpool_gl_command_buffer_remove(&b->command_buffers, commands);
-    for (uint32_t i = 0; i < recorded.num; i++) {
-        const rc_gl_command *command = rc_view_gl_command_at(recorded.view, i);
+    for (uint32_t i = 0; i < recorded.commands.num; i++) {
+        const rc_gl_command *command = rc_view_gl_command_at(recorded.commands.view, i);
 
         if (command->type == RC_GL_COMMAND_TYPE_BEGIN_RENDER_PASS) {
-            rc_gl_prepare_pass(recorded.view, i);
+            rc_gl_prepare_pass(recorded.commands.view, i);
         }
 
-        rc_gl_replay_command(&replay, command);
+        rc_gl_replay_command(&replay, recorded.passes.view, command);
     }
 
     // Asking GL for errors can stall it, so only debug builds do
@@ -830,7 +852,8 @@ void rc_gfx_queue_submit(rc_gfx_command_buffer commands)
     rc_gl_report_errors(RC_STR("rc_gfx_queue_submit"));
 #endif
 
-    // Keep the array for the next encoder
-    rc_array_gl_command_reset(&recorded);
-    rc_array_gl_command_list_push(&b->spare_commands, recorded, &b->arena);
+    // Keep the arrays for the next encoder
+    rc_array_gl_command_reset(&recorded.commands);
+    rc_array_gl_render_pass_desc_reset(&recorded.passes);
+    rc_array_gl_recording_push(&b->spare_recordings, recorded, &b->arena);
 }

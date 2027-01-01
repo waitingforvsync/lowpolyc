@@ -711,7 +711,8 @@ void rc_gfx_render_pass_end(rc_gfx_render_pass pass);
 
 // ---- commands ----
 
-// A new, empty command encoder.
+// A new, empty command encoder. Finish it and submit what it recorded, whatever it is, as there is
+// no other way to be rid of it.
 rc_gfx_command_encoder rc_gfx_command_encoder_make(void);
 
 // Start recording a render pass. Nothing else may be recorded on the encoder until it ends.

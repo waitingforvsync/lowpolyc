@@ -125,11 +125,12 @@ typedef struct rc_gl_draw {
     GLint first_vertex;
 } rc_gl_draw;
 
-// One recorded command, for submit to replay.
+// One recorded command, for submit to replay. A render pass's descriptor is far bigger than any
+// other command, so it is kept apart, and the command that begins the pass has its index.
 typedef struct rc_gl_command {
     uint8_t type;  // rc_gl_command_type
     union {
-        rc_gfx_render_pass_desc begin_render_pass;
+        uint32_t begin_render_pass;
         rc_gfx_render_pipeline set_pipeline;
         rc_gl_set_bind_group set_bind_group;
         rc_gl_set_vertex_buffer set_vertex_buffer;
@@ -142,8 +143,18 @@ typedef struct rc_gl_command {
 #define RC_ARRAY_NAME gl_command
 #include "richc/array.template.h"
 
-#define RC_ARRAY_TYPE rc_array_gl_command
-#define RC_ARRAY_NAME gl_command_list
+#define RC_ARRAY_TYPE rc_gfx_render_pass_desc
+#define RC_ARRAY_NAME gl_render_pass_desc
+#include "richc/array.template.h"
+
+// What an encoder records: its commands, and the descriptors of its render passes, in order.
+typedef struct rc_gl_recording {
+    rc_array_gl_command commands;
+    rc_array_gl_render_pass_desc passes;
+} rc_gl_recording;
+
+#define RC_ARRAY_TYPE rc_gl_recording
+#define RC_ARRAY_NAME gl_recording
 #include "richc/array.template.h"
 
 // ---- objects ----
@@ -203,11 +214,13 @@ typedef struct rc_gl_mapping {
     rc_span_bytes contents;
 } rc_gl_mapping;
 
-// A buffer: its GL buffer, and its contents while it is mapped.
+// A buffer: its GL buffer, its contents while it is mapped, and how many times the commands not yet
+// submitted set it as a vertex buffer.
 typedef struct rc_gl_buffer {
     GLuint name;
     uint32_t size;
     uint32_t usage;  // rc_gfx_buffer_usage bits
+    uint32_t recorded_count;
     rc_gl_mapping mapping;
 } rc_gl_buffer;
 
@@ -314,12 +327,11 @@ typedef struct rc_gl_pipeline {
     rc_gfx_bind_group_layout layouts[RC_GFX_MAX_BIND_GROUPS];
 } rc_gl_pipeline;
 
-// A command encoder: what it has recorded, and while it records a render pass, what is checked as
-// it does: the command that began the pass, its formats, and the pipeline, bind groups and vertex
-// buffers set.
+// A command encoder: what it has recorded, and while it records a render pass, which is the last in
+// its recording, what is checked as it does: the pass's formats, and the pipeline, bind groups and
+// vertex buffers set.
 typedef struct rc_gl_encoder {
-    rc_array_gl_command commands;
-    uint32_t pass_command;
+    rc_gl_recording recording;
     rc_gl_formats attachments;
     uint8_t depth_format;  // rc_gfx_texture_format
     bool in_render_pass;
@@ -328,9 +340,9 @@ typedef struct rc_gl_encoder {
     rc_gl_buffer_range vertex_buffers[RC_GFX_MAX_VERTEX_BUFFERS];
 } rc_gl_encoder;
 
-// A finished encoder's commands, waiting to be submitted.
+// What a finished encoder recorded, waiting to be submitted.
 typedef struct rc_gl_command_buffer {
-    rc_array_gl_command commands;
+    rc_gl_recording recording;
 } rc_gl_command_buffer;
 
 // A framebuffer for a render pass's attachments, by their images.
@@ -452,8 +464,8 @@ typedef struct rc_gl_backend {
     rc_genpool_gl_encoder encoders;
     rc_genpool_gl_command_buffer command_buffers;
 
-    // Emptied command arrays, for the next encoders
-    rc_array_gl_command_list spare_commands;
+    // Emptied recordings, for the next encoders
+    rc_array_gl_recording spare_recordings;
 
     // Framebuffers made for render passes, kept until one of their textures goes
     rc_array_gl_framebuffer framebuffers;

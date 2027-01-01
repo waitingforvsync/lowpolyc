@@ -23,8 +23,8 @@
 // to whole ones, so text can be at any position and of any size.
 //
 // A glyph's edges are found from its distance field for the size it is drawn, so one font does for
-// many sizes. It looks best near the size it was built for or a few times that: much bigger and
-// its corners are seen to be rounded, and much smaller and its thin parts start to break up.
+// many sizes. Build it at 32 pixels per em, or at the biggest size it will be drawn if that is
+// more: smaller, it loses little, but much bigger, its corners are seen to be rounded.
 
 #ifndef RC_GFX_TEXT_H_
 #define RC_GFX_TEXT_H_
@@ -83,8 +83,6 @@ typedef struct rc_text_renderer {
     rc_gfx_bind_group bind_group_;
     rc_gfx_buffer quads_;
     uint32_t capacity_;   // how many quads the buffer holds; it grows as it needs to
-    rc_vec2f atlas_size_;
-    float spread_;
 } rc_text_renderer;
 
 // Make a renderer for the font and atlas that rc_font_make built, drawing to views of format, an
@@ -99,7 +97,7 @@ void rc_text_renderer_release(rc_text_renderer *renderer);
 // renderer's font, as another's would draw as scraps of the wrong glyphs: with two fonts, keep an
 // array and a renderer for each. pass must have one colour attachment, of the renderer's format,
 // and no depth. size is how much of the quads' space it shows, which is its size in pixels if they
-// were laid out in pixels.
+// were laid out in pixels. It should have the same proportions, or the text is stretched.
 //
 // A renderer has one buffer for its quads, so once it has drawn, submit that before drawing with it
 // again (asserted): put all the text in its font in one array. Drawing replaces the pass's

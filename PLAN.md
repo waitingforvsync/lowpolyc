@@ -279,8 +279,7 @@ WebGPU sample.
   the hole in Liberation Sans Narrow's 4 ends 1 to 2 texels short, at every
   size from 32 to 256 px, and exact float distances lose just as much, so the
   rasteriser isn't the cause. Step 8 checks whether it shows at normal font
-  sizes, and whether mipmapping or filtering helps. The usual remedy otherwise
-  is a multi-channel distance field.
+  sizes. The usual remedy otherwise is a multi-channel distance field.
 - **Overlapping contours are left alone.** An edge hidden inside another
   contour of the same glyph still counts for the distance, which falls to 0
   along it. Roboto has none; a scan of the installed fonts found only a few
@@ -289,7 +288,7 @@ WebGPU sample.
   at sub-pixel positions and draws at any scale.
 - **The shader works in texels.** It turns the sampled value into a distance
   in texels, then into screen pixels using the screen derivatives of its texel
-  coordinates (`fwidth`), which hold under any scale, rotation or perspective.
+  coordinates, which hold under any scale, rotation or perspective.
   The derivative of the sampled value would be zero where the field has
   saturated, and kinked where it ridges.
 - **Memory.** Arenas follow lifetimes, and never alias scratch. The tables go
@@ -376,6 +375,18 @@ Decisions:
   before the submit would replace the first one's quads, whichever encoders
   the two are in. The backend counts the recorded uses of each buffer that are
   not yet submitted, and the renderer asserts that its own has none.
+- **The shader's pixel size comes from the texel coordinates' derivatives.** It
+  is capped at twice the spread, past which distances, stopping at the spread,
+  would say that every pixel of a quad was partly covered: it would show
+  faintly all over, in text drawn under about 4 pixels per em.
+- **No mipmaps.** They average distances, which at a thin stem's middle makes
+  it look thinner, or gone. Measured on the CPU against a true rendering, a
+  line of text at 12 pixels per em from an atlas built at 64 has an RMS error,
+  over the pixels with any ink, of 5.3% without them, and 19.1% with them,
+  which leave 73% of the ink. The atlas's own size barely matters once it is 32
+  or more, up to the 96 tried, but 16 is too few for the shapes: 12.3% even
+  drawn at 16. So a font is best built at 32 or at the biggest size it is
+  drawn, if that is more.
 - **Roboto is built into richc_app**, in an object of its own, so that only
   programs that call `rc_font_roboto` link it.
 - **Not yet:** kerning, wrapping lines to a width, tabs, and text in a pass
@@ -386,16 +397,18 @@ Steps, each followed by an adversarial review:
 - **8a. The header and a sample** (`examples/text`), before building either
   half.
 - **8b. Layout**, and Roboto built in, tested without a GPU.
-- **8c. Drawing**: first a render pass's descriptor moves out of
-  `rc_gl_command` into an array beside the commands, as its 452 bytes make each
-  of them 456. Then the shader and the renderer, natively and on wasm, with
+- **8c. Drawing**: the shader and the renderer, natively and on wasm, with
   pixel tests. The sample joins the build, and as its page has Roboto in it,
   the font's licence is copied into the site that CI publishes.
 - **8d. A demo in lowpoly.**
 - **8e. A look at quality**: whether the rounding of sharp corners shows at
   normal sizes, small text, dark text on light as well as light on dark (as
-  blending in linear thins the one and thickens the other), and whether mips
-  or filtering help. Then rasterising glyphs in parallel.
+  blending in linear thins the one and thickens the other). Two things are
+  worth trying, from measuring mipmaps: four samples a pixel in the shader, and
+  a default font size of 32. The samples must each have an edge half a pixel
+  wide, not a whole one, which was worse than one sample. At 12 from 64 they
+  took the error from 5.3% to 2.5%, and in a second measurement, against a
+  finer reference, from 2.6% to 0.6% (over every pixel, not just the ink's). Then rasterising glyphs in parallel.
 
 ## The frame loop and gfx (text steps 6 and 7)
 
@@ -735,6 +748,8 @@ On GL:
   is 6g for uniform buffers: ES 3.0 and WebGL2 promise 24 binding points, a
   quarter each for the 4 groups. The promised least is used, not the driver's
   limit, so a program that runs on one runs on all.
+- **Commands** are recorded in an array, 24 bytes each, with the render passes'
+  descriptors, far bigger, in another beside it.
 - **Buffers**: `mapped_at_creation` writes to CPU memory that `unmap` uploads.
   Other new buffers are filled with zeros, as GL leaves them undefined.
   `queue_write_buffer` is `glBufferSubData` at once, which with replay at
@@ -770,9 +785,6 @@ On GL:
   and takes GL's own parameters, decoding pointers into the module's memory.
   `gl.h` grows to match.
 - **Left from 6c's review**, to settle when they matter:
-  - Every recorded command is as big as a render pass's descriptor (452
-    bytes), so a draw costs that much. Before text drawing (step 8) issues
-    many draws, keep the descriptors in an array beside the commands.
   - A render pass's handle is its encoder's, so an ended pass's handle works
     again once the encoder begins another pass. WebGPU calls it invalid.
   - The surface's size is `rc_app_size()`. Not verified either way: a browser
@@ -787,20 +799,22 @@ On GL:
 ### Examples
 
 `src/richc/app/examples/`, one directory per sample (`hello_triangle`,
-`rotating_cube`, `textured_cube`), each a native program and a page on
-the GitHub Pages site, at `examples/<name>/`. Each ends with `RC_MAIN(run)`
-(`app.h`), which defines `main` natively and the `start` export on wasm.
+`rotating_cube`, `textured_cube`, and `text`, which is our own), each a native
+program and a page on the GitHub Pages site, at `examples/<name>/`. Each ends
+with `RC_MAIN(run)` (`app.h`), which defines `main` natively and the `start`
+export on wasm.
 The mesh and shader that samples share are in `meshes/` and `shaders/`.
 `rc_add_example` in the examples' CMakeLists.txt builds one, and on wasm its
-page from `web/index.html.in` and the shared `web/example.js`. `RICHC_BUILD_EXAMPLES` turns them off. The shaders
-and cube data come from the WebGPU samples, so they keep its BSD-3-Clause
-notice.
+page from `web/index.html.in` and the shared `web/example.js`.
+`RICHC_BUILD_EXAMPLES` turns them off. The others' shaders and cube data come
+from the WebGPU samples, so they keep its BSD-3-Clause notice.
 
 ### Testing
 
 - **Pixel tests** (`test/test_gfx.c`, `test/test_gfx_blend.c` for blending
-  and write masks, `test/test_gfx_texture.c` for textures and samplers, and
-  `test/test_gfx_dimensions.c` for mips, arrays, cubes and 3D textures),
+  and write masks, `test/test_gfx_texture.c` for textures and samplers,
+  `test/test_gfx_dimensions.c` for mips, arrays, cubes and 3D textures, and
+  `test/test_gfx_text.c` for text),
   drawing on a device with no window through a private hook
   (`src/gfx/headless.h`). There, a GL error asserts in a debug build, as GL
   skips what it refuses and the pixels may not show it.

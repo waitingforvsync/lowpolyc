@@ -1,8 +1,9 @@
 # ---- examples ----
 
-# WebGPU's samples in C (https://webgpu.github.io/webgpu-samples), one directory each. Natively each
-# is a program; on wasm each is a page under <build>/site/examples/<name>/, beside lowpoly's page in
-# <build>/site, so tools/serve_site.sh serves both and CI publishes both.
+# WebGPU's samples in C (https://webgpu.github.io/webgpu-samples), and text, which is our own, one
+# directory each. Natively each is a program; on wasm each is a page under
+# <build>/site/examples/<name>/, beside lowpoly's page in <build>/site, so tools/serve_site.sh
+# serves both and CI publishes both.
 
 if(RICHC_WASM)
     set(RICHC_EXAMPLES_SITE_DIR ${CMAKE_BINARY_DIR}/site/examples)
@@ -20,15 +21,17 @@ if(RICHC_WASM)
 endif()
 
 # The example called name, titled title, from its directory's name.c, whose RC_MAIN is its entry
-# point, and the WGSL files after SHADERS, given by their paths from its directory. What samples
+# point, and any WGSL files after SHADERS, given by their paths from its directory. What samples
 # share is in meshes/ and shaders/, as it is in WebGPU's.
 function(rc_add_example name title)
     cmake_parse_arguments(PARSE_ARGV 2 RC_EXAMPLE "" "" "SHADERS")
     add_executable(${name} ${name}/${name}.c)
     target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(${name} PRIVATE richc_app)
-    list(TRANSFORM RC_EXAMPLE_SHADERS PREPEND ${name}/)
-    rc_add_shaders(${name} ${RC_EXAMPLE_SHADERS})
+    if(RC_EXAMPLE_SHADERS)
+        list(TRANSFORM RC_EXAMPLE_SHADERS PREPEND ${name}/)
+        rc_add_shaders(${name} ${RC_EXAMPLE_SHADERS})
+    endif()
 
     if(RICHC_WASM)
         set(directory ${RICHC_EXAMPLES_SITE_DIR}/${name})
@@ -46,11 +49,14 @@ endfunction()
 
 rc_add_example(hello_triangle "Hello triangle" SHADERS triangle.vert.wgsl red.frag.wgsl)
 rc_add_example(rotating_cube "Rotating cube" SHADERS ../shaders/basic.vert.wgsl vertexPositionColor.frag.wgsl)
+rc_add_example(text "Text")
 rc_add_example(textured_cube "Textured cube" SHADERS ../shaders/basic.vert.wgsl sampleTextureMixColor.frag.wgsl)
 
-# The script every page loads, and richc's scripts, which it imports from richc/
+# The script every page loads, and richc's scripts, which it imports from richc/. Text has Roboto
+# in it, so the font's licence goes beside it.
 if(RICHC_WASM)
     rc_example_site_file(${CMAKE_CURRENT_SOURCE_DIR}/web/example.js example.js)
+    rc_example_site_file(${CMAKE_CURRENT_SOURCE_DIR}/../fonts/Roboto-LICENSE.txt text/Roboto-LICENSE.txt)
     get_target_property(RICHC_CORE_WEB_FILES richc RICHC_WEB_FILES)
     get_target_property(RICHC_APP_WEB_FILES richc_app RICHC_WEB_FILES)
     foreach(source ${RICHC_CORE_WEB_FILES} ${RICHC_APP_WEB_FILES})

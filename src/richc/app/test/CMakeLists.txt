@@ -8,6 +8,7 @@ add_executable(richc_app_test
     test_gfx.c
     test_gfx_blend.c
     test_gfx_dimensions.c
+    test_gfx_text.c
     test_gfx_texture.c
     test_image.c
     test_keys.c
