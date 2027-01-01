@@ -19,7 +19,9 @@ endif()
 
 add_executable(lowpoly
     editor.c
+    status.c
     editor.h
+    status.h
 )
 
 target_include_directories(lowpoly PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -49,11 +51,12 @@ endif()
 
 # ---- web page (wasm only) ----
 
-# The site GitHub Pages serves: lowpoly.wasm, the files in web/ and richc's
-# scripts (in richc/), gathered in <build>/site. A build with threads makes
-# lowpoly-threads.wasm instead, which the page loads when it is cross-origin
-# isolated, so the two sites can be laid one over the other. tools/serve_site.sh
-# serves build/wasm/site and build/wasm-threads/site over http to try it locally.
+# The site GitHub Pages serves: lowpoly.wasm, the files in web/, richc's
+# scripts (in richc/) and Roboto's licence, gathered in <build>/site. A build
+# with threads makes lowpoly-threads.wasm instead, which the page loads when
+# it is cross-origin isolated, so the two sites can be laid one over the
+# other. tools/serve_site.sh serves build/wasm/site and
+# build/wasm-threads/site over http to try it locally.
 if(RICHC_WASM)
     set(LOWPOLY_SITE_DIR ${CMAKE_BINARY_DIR}/site)
     set_target_properties(lowpoly PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${LOWPOLY_SITE_DIR})
@@ -86,6 +89,16 @@ if(RICHC_WASM)
         )
         list(APPEND LOWPOLY_SITE_FILES ${LOWPOLY_SITE_DIR}/richc/${file})
     endforeach()
+
+    # The licence of Roboto, which is built into lowpoly.wasm
+    get_target_property(RICHC_ROBOTO_LICENSE richc_app RICHC_ROBOTO_LICENSE)
+    add_custom_command(
+        OUTPUT ${LOWPOLY_SITE_DIR}/Roboto-LICENSE.txt
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${RICHC_ROBOTO_LICENSE} ${LOWPOLY_SITE_DIR}/Roboto-LICENSE.txt
+        DEPENDS ${RICHC_ROBOTO_LICENSE}
+        VERBATIM
+    )
+    list(APPEND LOWPOLY_SITE_FILES ${LOWPOLY_SITE_DIR}/Roboto-LICENSE.txt)
 
     add_custom_target(lowpoly_site ALL DEPENDS ${LOWPOLY_SITE_FILES})
 endif()

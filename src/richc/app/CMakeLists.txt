@@ -42,6 +42,9 @@ add_custom_command(
 target_sources(richc_app PRIVATE ${RICHC_ROBOTO_BYTES})
 target_include_directories(richc_app PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
+# The font's licence, which a site with the font in it must have too
+set_property(TARGET richc_app PROPERTY RICHC_ROBOTO_LICENSE ${CMAKE_CURRENT_SOURCE_DIR}/fonts/Roboto-LICENSE.txt)
+
 # gfx.h makes shader modules from richc_shader's packages
 target_link_libraries(richc_app PUBLIC richc richc_shader)
 rc_add_shaders(richc_app src/gfx/text.wgsl)

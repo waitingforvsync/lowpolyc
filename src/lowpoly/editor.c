@@ -1,17 +1,23 @@
 // editor.c
 //
-// The mesh editor's top level. For now it clears the window to one of two colours, and space
-// swaps between them.
+// The mesh editor's top level. For now it clears the window to one of two colours, which space
+// swaps between, and writes its status in the corner.
 
 #include "editor.h"
 
 #include "richc/app/app.h"
-#include "richc/gfx/gfx.h"
+#include "richc/time.h"
 
-// The editor's state: which colour it clears to, and the format it draws to the window through.
+#include "status.h"
+
+// The editor's state.
 typedef struct editor {
-    bool alt_colour;
-    uint8_t view_format;  // rc_gfx_texture_format
+    rc_arena arena;        // what lives as long as the editor does
+    rc_arena frame_arena;  // what lasts a frame
+    status status;
+    uint64_t render_time;  // nanoseconds the last render took, or 0 before the first
+    bool alt_colour;       // which of the two colours to clear to
+    uint8_t view_format;   // what it draws to the window through, an rc_gfx_texture_format
 } editor;
 
 // On wasm, rc_app_run returns before the first render, so the state cannot live on the stack.
@@ -51,6 +57,20 @@ static void editor_init(void *user)
 
     ed->view_format = editor_srgb_format(format);
     rc_gfx_surface_configure(&(rc_gfx_surface_desc) {.format = format, .view_formats = {ed->view_format}});
+
+    ed->arena = rc_arena_make_default();
+    ed->frame_arena = rc_arena_make_default();
+    ed->status = status_make(ed->view_format, &ed->arena, ed->frame_arena);
+}
+
+
+// Release what init made, except the GPU objects, which richc releases with the device.
+static void editor_deinit(void *user)
+{
+    editor *ed = user;
+
+    rc_arena_release(&ed->frame_arena);
+    rc_arena_release(&ed->arena);
 }
 
 
@@ -76,10 +96,9 @@ static rc_app_next editor_update(void *user, uint64_t elapsed)
 }
 
 
-// Clear the window. It is drawn only after input, or when it is shown or resized.
-static void editor_render(void *user, rc_vec2i size, float fraction)
+// Draw the window, size pixels.
+static void editor_draw(editor *ed, rc_vec2i size)
 {
-    const editor *ed = user;
     rc_gfx_command_encoder encoder = rc_gfx_command_encoder_make();
     rc_gfx_render_pass pass = rc_gfx_command_encoder_begin_render_pass(encoder, &(rc_gfx_render_pass_desc) {
         .color_attachments = {{
@@ -89,10 +108,26 @@ static void editor_render(void *user, rc_vec2i size, float fraction)
         }}
     });
 
-    (void)size;
-    (void)fraction;
+    status_draw(&ed->status, pass, size, ed->render_time, ed->frame_arena);
     rc_gfx_render_pass_end(pass);
     rc_gfx_queue_submit(rc_gfx_command_encoder_finish(encoder));
+}
+
+
+// Draw the window, and time it, for the next frame to show. Frames come only after input, or when
+// the window is shown or resized.
+static void editor_render(void *user, rc_vec2i size, float fraction)
+{
+    editor *ed = user;
+    uint64_t start = rc_time_now_ns();
+
+    (void)fraction;
+    editor_draw(ed, size);
+
+    uint64_t elapsed = rc_time_now_ns() - start;
+
+    // A browser's clock can be too coarse to see a frame pass, but 0 would say that none had
+    ed->render_time = elapsed > 0 ? elapsed : 1;
 }
 
 
@@ -105,6 +140,7 @@ int32_t editor_run(void)
         .init = editor_init,
         .update = editor_update,
         .render = editor_render,
+        .deinit = editor_deinit,
         .key_down = editor_key_down
     });
 }

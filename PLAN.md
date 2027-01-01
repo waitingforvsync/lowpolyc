@@ -400,7 +400,9 @@ Steps, each followed by an adversarial review:
 - **8c. Drawing**: the shader and the renderer, natively and on wasm, with
   pixel tests. The sample joins the build, and as its page has Roboto in it,
   the font's licence is copied into the site that CI publishes.
-- **8d. A demo in lowpoly.**
+- **8d. A demo in lowpoly**: a line in the corner of the editor with the
+  window's size and how long the last frame took to record and submit. Not the
+  time between frames, as the editor sleeps when nothing happens.
 - **8e. A look at quality**: whether the rounding of sharp corners shows at
   normal sizes, small text, dark text on light as well as light on dark (as
   blending in linear thins the one and thickens the other). Two things are

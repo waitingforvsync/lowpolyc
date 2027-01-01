@@ -56,7 +56,8 @@ rc_add_example(textured_cube "Textured cube" SHADERS ../shaders/basic.vert.wgsl 
 # in it, so the font's licence goes beside it.
 if(RICHC_WASM)
     rc_example_site_file(${CMAKE_CURRENT_SOURCE_DIR}/web/example.js example.js)
-    rc_example_site_file(${CMAKE_CURRENT_SOURCE_DIR}/../fonts/Roboto-LICENSE.txt text/Roboto-LICENSE.txt)
+    get_target_property(RICHC_ROBOTO_LICENSE richc_app RICHC_ROBOTO_LICENSE)
+    rc_example_site_file(${RICHC_ROBOTO_LICENSE} text/Roboto-LICENSE.txt)
     get_target_property(RICHC_CORE_WEB_FILES richc RICHC_WEB_FILES)
     get_target_property(RICHC_APP_WEB_FILES richc_app RICHC_WEB_FILES)
     foreach(source ${RICHC_CORE_WEB_FILES} ${RICHC_APP_WEB_FILES})
