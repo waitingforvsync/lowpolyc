@@ -783,20 +783,55 @@ static void rc_x11_send_key(rc_x11_window *w, const XKeyEvent *xkey, uint8_t typ
 }
 
 
-// A key press: a key down if the key was up and a key repeat if it was already down, then what it
-// types. filtered says the input method kept the press for itself (a dead key, say), so it types
-// nothing yet.
-static void rc_x11_handle_key_press(rc_x11_window *w, XKeyEvent *xkey, bool filtered, rc_app_loop *loop)
+// True if a key event is one the input method kept and has now handed back, having no use for it, as
+// ibus does with most. We have seen it already. It has the time it had then, and the same key may
+// have been kept again since, so any time up to the last one kept will do. filtered says the input
+// method has kept this one, which kept then remembers.
+static bool rc_x11_is_handed_back(rc_x11_kept_events *kept, const XKeyEvent *xkey, bool filtered)
+{
+    uint32_t keycode = xkey->keycode;
+    uint32_t time = (uint32_t)xkey->time;
+
+    if (keycode >= RC_X11_KEYCODES) {
+        return false;
+    }
+
+    if (filtered) {
+        kept->any[keycode] = true;
+        kept->time[keycode] = time;
+        return false;
+    }
+
+    // Times wrap around every 49 days
+    return kept->any[keycode] && (int32_t)(time - kept->time[keycode]) <= 0;
+}
+
+
+// Send a key press: a key down if the key was up, and a key repeat if it was already down.
+static void rc_x11_send_key_press(rc_x11_window *w, const XKeyEvent *xkey, uint8_t modifiers, rc_app_loop *loop)
 {
     uint32_t keycode = xkey->keycode;
     bool repeat = keycode < RC_X11_KEYCODES && w->key_down[keycode];
-    uint8_t modifiers = rc_x11_modifiers_after(w, xkey, true);
 
     if (keycode < RC_X11_KEYCODES) {
         w->key_down[keycode] = true;
     }
 
     rc_x11_send_key(w, xkey, repeat ? RC_APP_EVENT_TYPE_KEY_REPEAT : RC_APP_EVENT_TYPE_KEY_DOWN, modifiers, loop);
+}
+
+
+// A key press: the key going down, then what it types. filtered says the input method kept the
+// press for itself, so it types nothing yet. If it hands the press back, that is when it types. Text
+// it has composed itself (from a dead key, say) comes as a press of keycode 0, which is no key.
+static void rc_x11_handle_key_press(rc_x11_window *w, XKeyEvent *xkey, bool filtered, rc_app_loop *loop)
+{
+    uint8_t modifiers = rc_x11_modifiers_after(w, xkey, true);
+
+    if (xkey->keycode != 0 && !rc_x11_is_handed_back(&w->kept_presses, xkey, filtered)) {
+        rc_x11_send_key_press(w, xkey, modifiers, loop);
+    }
+
     if (!filtered) {
         rc_x11_send_typing(w, xkey, modifiers, loop);
     }
@@ -822,10 +857,15 @@ static bool rc_x11_release_is_repeat(const rc_x11_window *w, const XKeyEvent *xk
 }
 
 
-// A key release: a key up if the key was down.
-static void rc_x11_handle_key_release(rc_x11_window *w, const XKeyEvent *xkey, rc_app_loop *loop)
+// A key release: a key up if the key was down. filtered says the input method kept the release for
+// itself.
+static void rc_x11_handle_key_release(rc_x11_window *w, const XKeyEvent *xkey, bool filtered, rc_app_loop *loop)
 {
     uint32_t keycode = xkey->keycode;
+
+    if (rc_x11_is_handed_back(&w->kept_releases, xkey, filtered)) {
+        return;
+    }
 
     // A repeat's release is dropped, and its press counts as a repeat: the key is still down
     if (rc_x11_release_is_repeat(w, xkey)) {
@@ -1092,7 +1132,7 @@ static void rc_x11_handle_event(rc_x11_window *w, XEvent *xevent, bool filtered,
             break;
 
         case KeyRelease:
-            rc_x11_handle_key_release(w, &xevent->xkey, loop);
+            rc_x11_handle_key_release(w, &xevent->xkey, filtered, loop);
             break;
 
         case ButtonPress:
@@ -1182,7 +1222,10 @@ static void rc_x11_handle_events(rc_x11_window *w, rc_app_loop *loop)
 
     for (int i = 0; i < queued; i++) {
         XEvent xevent = rc_x11_next_event(w->display);
-        bool filtered = XFilterEvent(&xevent, None);
+
+        // It works on a copy, as it changes the press that completes a composed character
+        XEvent copy = xevent;
+        bool filtered = XFilterEvent(&copy, None);
 
         rc_x11_handle_event(w, &xevent, filtered, loop);
     }

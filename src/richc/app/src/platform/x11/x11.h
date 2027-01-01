@@ -15,6 +15,13 @@ enum {
     RC_X11_KEYCODES = 256
 };
 
+// The last event of each key that the input method kept, by keycode: whether there has been one, and
+// its server time, in milliseconds.
+typedef struct rc_x11_kept_events {
+    bool any[RC_X11_KEYCODES];
+    uint32_t time[RC_X11_KEYCODES];
+} rc_x11_kept_events;
+
 typedef struct rc_x11_window {
     Display *display;
     Window window;
@@ -72,6 +79,10 @@ typedef struct rc_x11_window {
 
     // Which keys are down, by keycode, so a held key's repeats are not taken for new presses
     bool key_down[RC_X11_KEYCODES];
+
+    // The presses and releases the input method kept, as it may hand them back later
+    rc_x11_kept_events kept_presses;
+    rc_x11_kept_events kept_releases;
 } rc_x11_window;
 
 // The window rc_app_run has open, or NULL outside it.

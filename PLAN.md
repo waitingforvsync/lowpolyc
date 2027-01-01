@@ -149,7 +149,9 @@ Three kinds of event, each for its own use (`richc/app/app.h`, `keys.h`):
 - X11: scancodes from evdev codes; layout characters from the keysym at level
   0 of the event's group; text through an X input method (setting `LC_CTYPE`
   from the environment if the program left it at "C"), editing keys from the
-  keysym; modifiers from the event state and the modifier mapping. Servers
+  keysym; modifiers from the event state and the modifier mapping. An input
+  method such as ibus keeps each key event, then hands back those it has no use
+  for: what is handed back only types, as the key has been sent already. Servers
   without detectable auto-repeat are handled by pairing each repeat's release
   with its press.
 - Browser: scancodes from `KeyboardEvent.code` (a second table to keep in step
