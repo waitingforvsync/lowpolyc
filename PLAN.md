@@ -303,8 +303,9 @@ WebGPU sample.
 - **The atlas size is automatic unless given.** It is the first size that
   fits, from a sequence of powers of two that are square or twice as wide as
   they are tall (256x256, 512x256, 512x512, 1024x512 and so on), up to
-  8192x8192, WebGPU's default limit. The first tried is the first big enough
-  for the rectangles' total area, and wide and tall enough for each.
+  4096x4096, the biggest texture gfx allows, which is the limit of WebGPU's
+  compatibility mode. The first tried is the first big enough for the
+  rectangles' total area, and wide and tall enough for each.
 - **Rectangle packing is MaxRects with best short side fit**, all at once:
   the sizes are sorted longest side first internally, with the desc's gap
   between rectangles and none at the edges.
@@ -350,11 +351,52 @@ adversarial review.
    [The frame loop and gfx](#the-frame-loop-and-gfx-text-steps-6-and-7).
 7. **Textures, samplers, `write_texture` and blending**, proven by
    `texturedCube` with a generated image until PNG loading exists.
-8. **Drawing text**: a pen with an origin and a scale, line breaks from the
-   font's ascent, descent and line gap, and the SDF shader. A demo in lowpoly.
-   Rasterising in parallel comes with or after it. Then a look at sharp
-   corners in the app: whether their rounding shows at normal font sizes, and
-   whether mipmapping or filtering helps.
+8. **Drawing text**, planned in detail under [Drawing text](#drawing-text-step-8).
+
+### Drawing text (step 8)
+
+`gfx/text.h` does it in two halves, so that the first needs no GPU to test:
+
+- **Layout.** `rc_text_append` turns UTF-8 into quads, in an array the caller
+  keeps in an arena. An `rc_text_pen` holds where the text goes, its size and
+  its colour, and moves on past each string, so that a line can be written in
+  several colours. `rc_text_bounds` measures text, for lining it up.
+- **Drawing.** An `rc_text_renderer` holds one font's atlas and a pipeline for
+  one target format, and draws an array of quads in one instanced draw.
+
+Decisions:
+
+- **A pen's origin is on the first line's baseline**, as the font's metrics
+  are. The top left would be ambiguous, as few glyphs reach it.
+- **Colour is given with each quad**, so that strings of different colours
+  share a draw. It is linear and not premultiplied; the shader premultiplies
+  it, and blending is `ONE`, `ONE_MINUS_SRC_ALPHA`.
+- **What a renderer drew is submitted before it draws again**, asserted. Its
+  quads go in one buffer, and writes to it happen at once, so a second draw
+  before the submit would replace the first one's quads, whichever encoders
+  the two are in. The backend counts the recorded uses of each buffer that are
+  not yet submitted, and the renderer asserts that its own has none.
+- **Roboto is built into richc_app**, in an object of its own, so that only
+  programs that call `rc_font_roboto` link it.
+- **Not yet:** kerning, wrapping lines to a width, tabs, and text in a pass
+  with a depth attachment or under a transform.
+
+Steps, each followed by an adversarial review:
+
+- **8a. The header and a sample** (`examples/text`), before building either
+  half.
+- **8b. Layout**, and Roboto built in, tested without a GPU. Its licence is
+  copied into the site that CI publishes, as the sample's page has the font in
+  it.
+- **8c. Drawing**: the shader and the renderer, natively and on wasm, with
+  pixel tests. Before it, a render pass's descriptor moves out of
+  `rc_gl_command` into an array beside the commands, as its 452 bytes make each
+  of them 456.
+- **8d. A demo in lowpoly.**
+- **8e. A look at quality**: whether the rounding of sharp corners shows at
+  normal sizes, small text, dark text on light as well as light on dark (as
+  blending in linear thins the one and thickens the other), and whether mips
+  or filtering help. Then rasterising glyphs in parallel.
 
 ## The frame loop and gfx (text steps 6 and 7)
 
@@ -689,8 +731,8 @@ On GL:
   use, and bind groups made against it know their binding points, so
   `set_bind_group` is `glBindBufferRange` calls. The points come from the
   layout, not the program (group g's at a fixed base for g, then in binding
-  order), so explicit layouts shared between pipelines, which text drawing
-  (step 8) will want for its atlas, fit without changing the scheme. The base
+  order), so explicit layouts shared between pipelines, if they are ever
+  wanted, fit without changing the scheme. The base
   is 6g for uniform buffers: ES 3.0 and WebGL2 promise 24 binding points, a
   quarter each for the 4 groups. The promised least is used, not the driver's
   limit, so a program that runs on one runs on all.

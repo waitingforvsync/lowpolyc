@@ -35,7 +35,7 @@ enum {
     RC_FONT_DEFAULT_SIZE = 16,       // pixels per em, the size of CSS's normal text
     RC_FONT_DEFAULT_GAP = 2,         // texels between rectangles of the atlas
     RC_FONT_MAX_SIZE = 8192,         // pixels per em
-    RC_FONT_MAX_ATLAS_SIZE = 8192,   // texels on each side, WebGPU's least limit
+    RC_FONT_MAX_ATLAS_SIZE = 4096,   // texels on each side, the most a texture in gfx can have
     RC_FONT_END_CODEPOINT = 0x110000 // one past the last of Unicode's
 };
 
