@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 282" width="720" height="282" role="img">
+  <title>A view, a span and an array over the same elements</title>
+  <style>
+    text { font: 14px system-ui, "Segoe UI", Helvetica, Arial, sans-serif; fill: #2b2d42; }
+    .code { font: 13px ui-monospace, Consolas, "DejaVu Sans Mono", monospace; }
+    .small { font-size: 12px; fill: #6c757d; }
+    .bold { font-weight: 600; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .card { fill: #fffdf8; stroke: #e5e0d5; }
+    .box { stroke: #2b2d42; stroke-width: 1.5; }
+    .blue { fill: #a9d6f5; }
+    .yellow { fill: #ffe08a; }
+    .green { fill: #b5e2b0; }
+    .pink { fill: #f9b4ab; }
+    .grey { fill: #c9ced6; }
+    .white { fill: #ffffff; }
+    .free { fill: #f4f1ea; stroke: #a8a294; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .ghost { opacity: 0.35; }
+    .line { fill: none; stroke: #2b2d42; stroke-width: 1.5; }
+    .hot { fill: none; stroke: #d6455d; stroke-width: 2; }
+    .hottext { fill: #d6455d; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2b2d42"/>
+    </marker>
+    <marker id="hotarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#d6455d"/>
+    </marker>
+  </defs>
+  <rect class="card" x="0.5" y="0.5" width="719" height="281" rx="10"/>
+
+  <rect class="box blue" x="180" y="118" width="52" height="40" rx="3"/>
+  <text class="mid bold" x="206" y="143">a</text>
+  <rect class="box blue" x="232" y="118" width="52" height="40" rx="3"/>
+  <text class="mid bold" x="258" y="143">b</text>
+  <rect class="box blue" x="284" y="118" width="52" height="40" rx="3"/>
+  <text class="mid bold" x="310" y="143">c</text>
+  <rect class="box blue" x="336" y="118" width="52" height="40" rx="3"/>
+  <text class="mid bold" x="362" y="143">d</text>
+  <rect class="box blue" x="388" y="118" width="52" height="40" rx="3"/>
+  <text class="mid bold" x="414" y="143">e</text>
+  <rect class="free" x="440" y="118" width="52" height="40" rx="3"/>
+  <rect class="free" x="492" y="118" width="52" height="40" rx="3"/>
+  <rect class="free" x="544" y="118" width="52" height="40" rx="3"/>
+  <text x="24" y="143">in the arena</text>
+  <path class="line" d="M182 106 V98 H438 V106"/>
+  <text class="mid code" x="310" y="88">num = 5</text>
+  <path class="line" d="M182 62 V54 H594 V62"/>
+  <text class="mid code" x="388" y="44">cap = 8</text>
+  <text class="bold" x="24" y="48">array</text>
+  <text class="small" x="24" y="65">can grow into the rest</text>
+  <text class="bold" x="24" y="92">span</text>
+  <text class="small" x="24" y="109">can change these</text>
+  <path class="hot" d="M234 170 V178 H386 V170"/>
+  <text class="mid code hottext" x="310" y="198">num = 3</text>
+  <text class="bold" x="24" y="186">view</text>
+  <text class="small" x="24" y="203">can only look</text>
+  <text class="small" x="24" y="240">They all point at the same memory. Nothing was copied, and none of them owns it:</text>
+  <text class="small" x="24" y="257">it belongs to the arena.</text>
+</svg>

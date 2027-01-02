@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 214" width="720" height="214" role="img">
+  <title>qsort calls a function for every comparison; a generated sort has the comparison built in</title>
+  <style>
+    text { font: 14px system-ui, "Segoe UI", Helvetica, Arial, sans-serif; fill: #2b2d42; }
+    .code { font: 13px ui-monospace, Consolas, "DejaVu Sans Mono", monospace; }
+    .small { font-size: 12px; fill: #6c757d; }
+    .bold { font-weight: 600; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .card { fill: #fffdf8; stroke: #e5e0d5; }
+    .box { stroke: #2b2d42; stroke-width: 1.5; }
+    .blue { fill: #a9d6f5; }
+    .yellow { fill: #ffe08a; }
+    .green { fill: #b5e2b0; }
+    .pink { fill: #f9b4ab; }
+    .grey { fill: #c9ced6; }
+    .white { fill: #ffffff; }
+    .free { fill: #f4f1ea; stroke: #a8a294; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .ghost { opacity: 0.35; }
+    .line { fill: none; stroke: #2b2d42; stroke-width: 1.5; }
+    .hot { fill: none; stroke: #d6455d; stroke-width: 2; }
+    .hottext { fill: #d6455d; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2b2d42"/>
+    </marker>
+    <marker id="hotarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#d6455d"/>
+    </marker>
+  </defs>
+  <rect class="card" x="0.5" y="0.5" width="719" height="213" rx="10"/>
+
+  <text class="code bold" x="24" y="34">qsort</text>
+  <text class="code bold" x="400" y="34">rc_sort_monster</text>
+  <rect class="box grey" x="24" y="48" width="140" height="110" rx="3"/>
+  <text class="mid" x="94" y="108">the sort</text>
+  <rect class="box pink" x="226" y="72" width="110" height="62" rx="3"/>
+  <text class="mid" x="281" y="100">your</text>
+  <text class="mid" x="281" y="118">comparison</text>
+  <path class="hot" d="M164 90 H224" marker-end="url(#hotarrow)"/>
+  <path class="hot" d="M226 116 H166" marker-end="url(#hotarrow)"/>
+  <text class="mid small" x="195" y="82">call</text>
+  <text class="mid small" x="195" y="134">return</text>
+  <rect class="box blue" x="400" y="48" width="296" height="110" rx="3"/>
+  <text class="mid" x="548" y="76">the sort</text>
+  <rect class="box pink" x="478" y="92" width="140" height="44" rx="3"/>
+  <text class="mid" x="548" y="119">your comparison</text>
+  <text class="small" x="24" y="186">Through a pointer, millions of times</text>
+  <text class="small" x="400" y="186">Compiled together, so there's nothing to call</text>
+</svg>

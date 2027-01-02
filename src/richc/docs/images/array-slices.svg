@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 330" width="720" height="330" role="img">
+  <title>What each way of taking part of a view gives you</title>
+  <style>
+    text { font: 14px system-ui, "Segoe UI", Helvetica, Arial, sans-serif; fill: #2b2d42; }
+    .code { font: 13px ui-monospace, Consolas, "DejaVu Sans Mono", monospace; }
+    .small { font-size: 12px; fill: #6c757d; }
+    .bold { font-weight: 600; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .card { fill: #fffdf8; stroke: #e5e0d5; }
+    .box { stroke: #2b2d42; stroke-width: 1.5; }
+    .blue { fill: #a9d6f5; }
+    .yellow { fill: #ffe08a; }
+    .green { fill: #b5e2b0; }
+    .pink { fill: #f9b4ab; }
+    .grey { fill: #c9ced6; }
+    .white { fill: #ffffff; }
+    .free { fill: #f4f1ea; stroke: #a8a294; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .ghost { opacity: 0.35; }
+    .line { fill: none; stroke: #2b2d42; stroke-width: 1.5; }
+    .hot { fill: none; stroke: #d6455d; stroke-width: 2; }
+    .hottext { fill: #d6455d; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2b2d42"/>
+    </marker>
+    <marker id="hotarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#d6455d"/>
+    </marker>
+  </defs>
+  <rect class="card" x="0.5" y="0.5" width="719" height="329" rx="10"/>
+
+  <text class="code" x="24" y="46">v</text>
+  <rect class="box white" x="300" y="24" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="324" y="45">A</text>
+  <rect class="box white" x="348" y="24" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="372" y="45">B</text>
+  <rect class="box white" x="396" y="24" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="420" y="45">C</text>
+  <rect class="box white" x="444" y="24" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="468" y="45">D</text>
+  <rect class="box white" x="492" y="24" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="516" y="45">E</text>
+  <rect class="box white" x="540" y="24" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="564" y="45">F</text>
+  <rect class="box white" x="588" y="24" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="612" y="45">G</text>
+  <rect class="box white" x="636" y="24" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="660" y="45">H</text>
+  <text class="code" x="24" y="96">rc_view_f32_first(v, 3)</text>
+  <rect class="box blue" x="300" y="74" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="324" y="95">A</text>
+  <rect class="box blue" x="348" y="74" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="372" y="95">B</text>
+  <rect class="box blue" x="396" y="74" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="420" y="95">C</text>
+  <rect class="free" x="444" y="74" width="48" height="32" rx="3"/>
+  <rect class="free" x="492" y="74" width="48" height="32" rx="3"/>
+  <rect class="free" x="540" y="74" width="48" height="32" rx="3"/>
+  <rect class="free" x="588" y="74" width="48" height="32" rx="3"/>
+  <rect class="free" x="636" y="74" width="48" height="32" rx="3"/>
+  <text class="code" x="24" y="144">rc_view_f32_last(v, 3)</text>
+  <rect class="free" x="300" y="122" width="48" height="32" rx="3"/>
+  <rect class="free" x="348" y="122" width="48" height="32" rx="3"/>
+  <rect class="free" x="396" y="122" width="48" height="32" rx="3"/>
+  <rect class="free" x="444" y="122" width="48" height="32" rx="3"/>
+  <rect class="free" x="492" y="122" width="48" height="32" rx="3"/>
+  <rect class="box blue" x="540" y="122" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="564" y="143">F</text>
+  <rect class="box blue" x="588" y="122" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="612" y="143">G</text>
+  <rect class="box blue" x="636" y="122" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="660" y="143">H</text>
+  <text class="code" x="24" y="192">rc_view_f32_drop_first(v, 3)</text>
+  <rect class="free" x="300" y="170" width="48" height="32" rx="3"/>
+  <rect class="free" x="348" y="170" width="48" height="32" rx="3"/>
+  <rect class="free" x="396" y="170" width="48" height="32" rx="3"/>
+  <rect class="box blue" x="444" y="170" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="468" y="191">D</text>
+  <rect class="box blue" x="492" y="170" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="516" y="191">E</text>
+  <rect class="box blue" x="540" y="170" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="564" y="191">F</text>
+  <rect class="box blue" x="588" y="170" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="612" y="191">G</text>
+  <rect class="box blue" x="636" y="170" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="660" y="191">H</text>
+  <text class="code" x="24" y="240">rc_view_f32_drop_last(v, 3)</text>
+  <rect class="box blue" x="300" y="218" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="324" y="239">A</text>
+  <rect class="box blue" x="348" y="218" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="372" y="239">B</text>
+  <rect class="box blue" x="396" y="218" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="420" y="239">C</text>
+  <rect class="box blue" x="444" y="218" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="468" y="239">D</text>
+  <rect class="box blue" x="492" y="218" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="516" y="239">E</text>
+  <rect class="free" x="540" y="218" width="48" height="32" rx="3"/>
+  <rect class="free" x="588" y="218" width="48" height="32" rx="3"/>
+  <rect class="free" x="636" y="218" width="48" height="32" rx="3"/>
+  <text class="code" x="24" y="288">rc_view_f32_subview(v, 2, 6)</text>
+  <rect class="free" x="300" y="266" width="48" height="32" rx="3"/>
+  <rect class="free" x="348" y="266" width="48" height="32" rx="3"/>
+  <rect class="box blue" x="396" y="266" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="420" y="287">C</text>
+  <rect class="box blue" x="444" y="266" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="468" y="287">D</text>
+  <rect class="box blue" x="492" y="266" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="516" y="287">E</text>
+  <rect class="box blue" x="540" y="266" width="48" height="32" rx="3"/>
+  <text class="mid bold" x="564" y="287">F</text>
+  <rect class="free" x="588" y="266" width="48" height="32" rx="3"/>
+  <rect class="free" x="636" y="266" width="48" height="32" rx="3"/>
+</svg>

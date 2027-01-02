@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 262" width="720" height="262" role="img">
+  <title>Templates which are built from other templates</title>
+  <style>
+    text { font: 14px system-ui, "Segoe UI", Helvetica, Arial, sans-serif; fill: #2b2d42; }
+    .code { font: 13px ui-monospace, Consolas, "DejaVu Sans Mono", monospace; }
+    .small { font-size: 12px; fill: #6c757d; }
+    .bold { font-weight: 600; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .card { fill: #fffdf8; stroke: #e5e0d5; }
+    .box { stroke: #2b2d42; stroke-width: 1.5; }
+    .blue { fill: #a9d6f5; }
+    .yellow { fill: #ffe08a; }
+    .green { fill: #b5e2b0; }
+    .pink { fill: #f9b4ab; }
+    .grey { fill: #c9ced6; }
+    .white { fill: #ffffff; }
+    .free { fill: #f4f1ea; stroke: #a8a294; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .ghost { opacity: 0.35; }
+    .line { fill: none; stroke: #2b2d42; stroke-width: 1.5; }
+    .hot { fill: none; stroke: #d6455d; stroke-width: 2; }
+    .hottext { fill: #d6455d; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2b2d42"/>
+    </marker>
+    <marker id="hotarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#d6455d"/>
+    </marker>
+  </defs>
+  <rect class="card" x="0.5" y="0.5" width="719" height="261" rx="10"/>
+
+  <rect class="box green" x="24" y="40" width="130" height="36" rx="3"/>
+  <text class="mid code" x="89" y="63">hash_trie</text>
+  <rect class="box yellow" x="24" y="122" width="130" height="36" rx="3"/>
+  <text class="mid code" x="89" y="145">pool</text>
+  <rect class="box yellow" x="190" y="40" width="130" height="36" rx="3"/>
+  <text class="mid code" x="255" y="63">genpool</text>
+  <rect class="box white" x="190" y="122" width="130" height="36" rx="3"/>
+  <text class="mid code" x="255" y="145">handle</text>
+  <rect class="box pink" x="360" y="40" width="160" height="36" rx="3"/>
+  <text class="mid code" x="440" y="63">cached sort</text>
+  <rect class="box green" x="560" y="40" width="136" height="36" rx="3"/>
+  <text class="mid code" x="628" y="63">future</text>
+  <rect class="box blue" x="24" y="204" width="672" height="36" rx="3"/>
+  <text class="mid code bold" x="360" y="227">array</text>
+  <path class="line" d="M89 76 V120" marker-end="url(#arrow)"/>
+  <path class="line" d="M89 158 V202" marker-end="url(#arrow)"/>
+  <path class="line" d="M255 76 V120" marker-end="url(#arrow)"/>
+  <path class="line" d="M320 58 H340 V202" marker-end="url(#arrow)"/>
+  <path class="line" d="M440 76 V202" marker-end="url(#arrow)"/>
+  <path class="line" d="M628 76 V202" marker-end="url(#arrow)"/>
+</svg>

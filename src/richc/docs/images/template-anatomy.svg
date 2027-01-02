@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 340" width="720" height="340" role="img">
+  <title>The parts of a template header, from top to bottom</title>
+  <style>
+    text { font: 14px system-ui, "Segoe UI", Helvetica, Arial, sans-serif; fill: #2b2d42; }
+    .code { font: 13px ui-monospace, Consolas, "DejaVu Sans Mono", monospace; }
+    .small { font-size: 12px; fill: #6c757d; }
+    .bold { font-weight: 600; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .card { fill: #fffdf8; stroke: #e5e0d5; }
+    .box { stroke: #2b2d42; stroke-width: 1.5; }
+    .blue { fill: #a9d6f5; }
+    .yellow { fill: #ffe08a; }
+    .green { fill: #b5e2b0; }
+    .pink { fill: #f9b4ab; }
+    .grey { fill: #c9ced6; }
+    .white { fill: #ffffff; }
+    .free { fill: #f4f1ea; stroke: #a8a294; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .ghost { opacity: 0.35; }
+    .line { fill: none; stroke: #2b2d42; stroke-width: 1.5; }
+    .hot { fill: none; stroke: #d6455d; stroke-width: 2; }
+    .hottext { fill: #d6455d; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2b2d42"/>
+    </marker>
+    <marker id="hotarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#d6455d"/>
+    </marker>
+  </defs>
+  <rect class="card" x="0.5" y="0.5" width="719" height="339" rx="10"/>
+
+  <text class="code bold" x="24" y="34">pool.template.h</text>
+  <rect class="box grey" x="24" y="48" width="150" height="42" rx="3"/>
+  <text class="mid bold" x="99" y="74">once</text>
+  <text x="198" y="74">Inside an include guard: the includes, and anything shared</text>
+  <rect class="box yellow" x="24" y="90" width="150" height="42" rx="3"/>
+  <text class="mid bold" x="99" y="116">controls</text>
+  <text x="198" y="116">An #error for anything missing, and defaults for the rest</text>
+  <rect class="box green" x="24" y="132" width="150" height="42" rx="3"/>
+  <text class="mid bold" x="99" y="158">names</text>
+  <text x="198" y="158">#define RC_POOL_ADD_ and friends, built from your name</text>
+  <rect class="box blue" x="24" y="174" width="150" height="42" rx="3"/>
+  <text class="mid bold" x="99" y="200">types</text>
+  <text x="198" y="200">The structs</text>
+  <rect class="box blue" x="24" y="216" width="150" height="42" rx="3"/>
+  <text class="mid bold" x="99" y="242">functions</text>
+  <text x="198" y="242">All static inline</text>
+  <rect class="box pink" x="24" y="258" width="150" height="42" rx="3"/>
+  <text class="mid bold" x="99" y="284">cleanup</text>
+  <text x="198" y="284">#undef every name, and then every control macro</text>
+  <path class="hot" d="M470 316 H686 V111 H600" marker-end="url(#hotarrow)"/>
+  <text class="hottext" x="198" y="320">and around again for the next type</text>
+</svg>

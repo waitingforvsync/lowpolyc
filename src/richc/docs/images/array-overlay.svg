@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 236" width="720" height="236" role="img">
+  <title>A view, a span and an array share their first two fields</title>
+  <style>
+    text { font: 14px system-ui, "Segoe UI", Helvetica, Arial, sans-serif; fill: #2b2d42; }
+    .code { font: 13px ui-monospace, Consolas, "DejaVu Sans Mono", monospace; }
+    .small { font-size: 12px; fill: #6c757d; }
+    .bold { font-weight: 600; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .card { fill: #fffdf8; stroke: #e5e0d5; }
+    .box { stroke: #2b2d42; stroke-width: 1.5; }
+    .blue { fill: #a9d6f5; }
+    .yellow { fill: #ffe08a; }
+    .green { fill: #b5e2b0; }
+    .pink { fill: #f9b4ab; }
+    .grey { fill: #c9ced6; }
+    .white { fill: #ffffff; }
+    .free { fill: #f4f1ea; stroke: #a8a294; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .ghost { opacity: 0.35; }
+    .line { fill: none; stroke: #2b2d42; stroke-width: 1.5; }
+    .hot { fill: none; stroke: #d6455d; stroke-width: 2; }
+    .hottext { fill: #d6455d; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2b2d42"/>
+    </marker>
+    <marker id="hotarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#d6455d"/>
+    </marker>
+  </defs>
+  <rect class="card" x="0.5" y="0.5" width="719" height="235" rx="10"/>
+
+  <text class="code bold" x="24" y="74">rc_view_f32</text>
+  <rect class="box green" x="160" y="52" width="176" height="34" rx="3"/>
+  <text class="mid code" x="248" y="73">const float *data</text>
+  <rect class="box green" x="336" y="52" width="88" height="34" rx="3"/>
+  <text class="mid code" x="380" y="73">num</text>
+  <rect class="free" x="424" y="52" width="88" height="34" rx="3"/>
+  <text class="code bold" x="24" y="122">rc_span_f32</text>
+  <rect class="box yellow" x="160" y="100" width="176" height="34" rx="3"/>
+  <text class="mid code" x="248" y="121">float *data</text>
+  <rect class="box yellow" x="336" y="100" width="88" height="34" rx="3"/>
+  <text class="mid code" x="380" y="121">num</text>
+  <rect class="free" x="424" y="100" width="88" height="34" rx="3"/>
+  <text class="code bold" x="24" y="170">rc_array_f32</text>
+  <rect class="box blue" x="160" y="148" width="176" height="34" rx="3"/>
+  <text class="mid code" x="248" y="169">float *data</text>
+  <rect class="box blue" x="336" y="148" width="88" height="34" rx="3"/>
+  <text class="mid code" x="380" y="169">num</text>
+  <rect class="free" x="424" y="148" width="88" height="34" rx="3"/>
+  <rect class="box blue" x="512" y="148" width="88" height="34" rx="3"/>
+  <text class="mid code" x="556" y="169">cap</text>
+  <rect class="free" x="600" y="148" width="88" height="34" rx="3"/>
+  <text class="mid small" x="160" y="40">0</text>
+  <text class="mid small" x="336" y="40">8</text>
+  <text class="mid small" x="424" y="40">12</text>
+  <text class="mid small" x="512" y="40">16</text>
+  <text class="mid small" x="600" y="40">20</text>
+  <text class="mid small" x="688" y="40">24</text>
+  <text class="small" x="24" y="40">byte</text>
+  <text class="small" x="24" y="216">On a 64-bit machine. The dashed parts are padding.</text>
+</svg>

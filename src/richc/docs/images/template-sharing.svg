@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 268" width="720" height="268" role="img">
+  <title>A shared type goes in a header; a private one goes in its .c file</title>
+  <style>
+    text { font: 14px system-ui, "Segoe UI", Helvetica, Arial, sans-serif; fill: #2b2d42; }
+    .code { font: 13px ui-monospace, Consolas, "DejaVu Sans Mono", monospace; }
+    .small { font-size: 12px; fill: #6c757d; }
+    .bold { font-weight: 600; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .card { fill: #fffdf8; stroke: #e5e0d5; }
+    .box { stroke: #2b2d42; stroke-width: 1.5; }
+    .blue { fill: #a9d6f5; }
+    .yellow { fill: #ffe08a; }
+    .green { fill: #b5e2b0; }
+    .pink { fill: #f9b4ab; }
+    .grey { fill: #c9ced6; }
+    .white { fill: #ffffff; }
+    .free { fill: #f4f1ea; stroke: #a8a294; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .ghost { opacity: 0.35; }
+    .line { fill: none; stroke: #2b2d42; stroke-width: 1.5; }
+    .hot { fill: none; stroke: #d6455d; stroke-width: 2; }
+    .hottext { fill: #d6455d; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2b2d42"/>
+    </marker>
+    <marker id="hotarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#d6455d"/>
+    </marker>
+  </defs>
+  <rect class="card" x="0.5" y="0.5" width="719" height="267" rx="10"/>
+
+  <text class="bold" x="24" y="34">Shared: generate it in a header</text>
+  <text class="bold" x="420" y="34">Private: generate it in the .c</text>
+  <rect class="box blue" x="94" y="50" width="190" height="52" rx="3"/>
+  <text class="mid code bold" x="189" y="72">monster.h</text>
+  <text class="mid small" x="189" y="92">includes the template</text>
+  <rect class="box white" x="24" y="164" width="102" height="40" rx="3"/>
+  <text class="mid code" x="75" y="189">game.c</text>
+  <path class="line" d="M139 102 L75 162" marker-end="url(#arrow)"/>
+  <rect class="box white" x="138" y="164" width="102" height="40" rx="3"/>
+  <text class="mid code" x="189" y="189">draw.c</text>
+  <path class="line" d="M189 102 L189 162" marker-end="url(#arrow)"/>
+  <rect class="box white" x="252" y="164" width="102" height="40" rx="3"/>
+  <text class="mid code" x="303" y="189">sound.c</text>
+  <path class="line" d="M239 102 L303 162" marker-end="url(#arrow)"/>
+  <text class="small" x="24" y="232">They all have the same rc_array_monster,</text>
+  <text class="small" x="24" y="249">so they can pass it to each other.</text>
+  <rect class="box white" x="420" y="50" width="276" height="154" rx="3"/>
+  <text class="mid code bold" x="558" y="72">particles.c</text>
+  <rect class="box yellow" x="440" y="84" width="236" height="40" rx="3"/>
+  <text class="mid code" x="558" y="109">rc_array_particle</text>
+  <rect class="box white" x="440" y="148" width="236" height="40" rx="3"/>
+  <text class="mid" x="558" y="173">code which uses it</text>
+  <path class="line" d="M558 124 V146" marker-end="url(#arrow)"/>
+  <text class="small" x="420" y="232">Nobody else needs to know about it.</text>
+</svg>

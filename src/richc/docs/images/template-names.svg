@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 260" width="720" height="260" role="img">
+  <title>How RC_ARRAY_PUSH_ turns into rc_array_monster_push</title>
+  <style>
+    text { font: 14px system-ui, "Segoe UI", Helvetica, Arial, sans-serif; fill: #2b2d42; }
+    .code { font: 13px ui-monospace, Consolas, "DejaVu Sans Mono", monospace; }
+    .small { font-size: 12px; fill: #6c757d; }
+    .bold { font-weight: 600; }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+    .card { fill: #fffdf8; stroke: #e5e0d5; }
+    .box { stroke: #2b2d42; stroke-width: 1.5; }
+    .blue { fill: #a9d6f5; }
+    .yellow { fill: #ffe08a; }
+    .green { fill: #b5e2b0; }
+    .pink { fill: #f9b4ab; }
+    .grey { fill: #c9ced6; }
+    .white { fill: #ffffff; }
+    .free { fill: #f4f1ea; stroke: #a8a294; stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .ghost { opacity: 0.35; }
+    .line { fill: none; stroke: #2b2d42; stroke-width: 1.5; }
+    .hot { fill: none; stroke: #d6455d; stroke-width: 2; }
+    .hottext { fill: #d6455d; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#2b2d42"/>
+    </marker>
+    <marker id="hotarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#d6455d"/>
+    </marker>
+  </defs>
+  <rect class="card" x="0.5" y="0.5" width="719" height="259" rx="10"/>
+
+  <rect class="box white" x="24" y="24" width="300" height="36" rx="3"/>
+  <text class="mid code" x="174" y="47">RC_ARRAY_PUSH_</text>
+  <text class="small" x="348" y="47">what the template says</text>
+  <path class="line" d="M174 60 V78" marker-end="url(#arrow)"/>
+  <rect class="box white" x="24" y="80" width="300" height="36" rx="3"/>
+  <text class="mid code" x="174" y="103">RC_CONCAT(RC_ARRAY_, _push)</text>
+  <text class="small" x="348" y="103">RC_ARRAY_ is the array's type</text>
+  <path class="line" d="M174 116 V134" marker-end="url(#arrow)"/>
+  <rect class="box white" x="24" y="136" width="300" height="36" rx="3"/>
+  <text class="mid code" x="174" y="159">RC_CONCAT(rc_array_, monster)</text>
+  <text class="small" x="348" y="159">RC_ARRAY_NAME defaults to RC_ARRAY_TYPE</text>
+  <path class="line" d="M174 172 V190" marker-end="url(#arrow)"/>
+  <rect class="box blue" x="24" y="192" width="300" height="36" rx="3"/>
+  <text class="mid code bold" x="174" y="215">rc_array_monster_push</text>
+  <text class="small" x="348" y="215">what the compiler sees</text>
+</svg>
