@@ -41,7 +41,8 @@ static rc_gfx_render_pipeline rc_text_pipeline_make(uint8_t format)
                 .attributes = {
                     {.format = RC_GFX_VERTEX_FORMAT_FLOAT32X4, .offset = offsetof(rc_text_quad, box), .shader_location = 0},
                     {.format = RC_GFX_VERTEX_FORMAT_FLOAT32X4, .offset = offsetof(rc_text_quad, texels), .shader_location = 1},
-                    {.format = RC_GFX_VERTEX_FORMAT_FLOAT32X4, .offset = offsetof(rc_text_quad, color), .shader_location = 2}
+                    {.format = RC_GFX_VERTEX_FORMAT_FLOAT32X4, .offset = offsetof(rc_text_quad, color), .shader_location = 2},
+                    {.format = RC_GFX_VERTEX_FORMAT_FLOAT32, .offset = offsetof(rc_text_quad, thickening), .shader_location = 3}
                 }
             }}
         },

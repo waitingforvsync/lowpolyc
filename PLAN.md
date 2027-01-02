@@ -280,8 +280,8 @@ WebGPU sample.
   bilinearly, rounds corners off when drawn magnified. The 25° tip of
   the hole in Liberation Sans Narrow's 4 ends 1 to 2 texels short, at every
   size from 32 to 256 px, and exact float distances lose just as much, so the
-  rasteriser isn't the cause. Step 8 checks whether it shows at normal font
-  sizes. The usual remedy otherwise is a multi-channel distance field.
+  rasteriser isn't the cause. It doesn't show at normal font sizes
+  (step 8e). The usual remedy otherwise is a multi-channel distance field.
 - **Overlapping contours are left alone.** An edge hidden inside another
   contour of the same glyph still counts for the distance, which falls to 0
   along it. Roboto has none; a scan of the installed fonts found only a few
@@ -359,9 +359,9 @@ adversarial review.
 `gfx/text.h` does it in two halves, so that the first needs no GPU to test:
 
 - **Layout.** `rc_text_append` turns UTF-8 into quads, in an array the caller
-  keeps in an arena. An `rc_text_pen` holds where the text goes, its size and
-  its colour, and moves on past each string, so that a line can be written in
-  several colours. `rc_text_bounds` measures text, for lining it up.
+  keeps in an arena. An `rc_text_pen` holds where the text goes, its size,
+  colour and thickening, and moves on past each string, so that a line can be
+  written in several colours. `rc_text_bounds` measures text, for lining it up.
 - **Drawing.** An `rc_text_renderer` holds one font's atlas and a pipeline for
   one target format, and draws an array of quads in one instanced draw.
 
@@ -381,6 +381,15 @@ Decisions:
   is capped at twice the spread, past which distances, stopping at the spread,
   would say that every pixel of a quad was partly covered: it would show
   faintly all over, in text drawn under about 4 pixels per em.
+- **Text blends in linear**, like everything else, and **a pen can thicken it**.
+  Small text is nearly all edges, and a half covered pixel gives half the light
+  but looks much nearer white than black, so dark text on light looks thin.
+  Blending text alone in sRGB, as browsers do, makes light and dark equally
+  heavy, and was tried, but turns edges between colours muddy: red on green
+  goes by way of olive. So `thickening`, from 0 to 1, raises the coverage of
+  part covered pixels, and at 1 makes black on white look as it does blended in
+  sRGB. It is the caller's to set, as only the caller knows what is behind the
+  text, and is kept with each quad, as colour is.
 - **No mipmaps.** They average distances, which at a thin stem's middle makes
   it look thinner, or gone. Measured on the CPU against a true rendering, a
   line of text at 12 pixels per em from an atlas built at 64 has an RMS error,
@@ -405,14 +414,13 @@ Steps, each followed by an adversarial review:
 - **8d. A demo in lowpoly**: a line in the corner of the editor with the
   window's size and how long the last frame took to record and submit. Not the
   time between frames, as the editor sleeps when nothing happens.
-- **8e. A look at quality**: whether the rounding of sharp corners shows at
-  normal sizes, small text, dark text on light as well as light on dark (as
-  blending in linear thins the one and thickens the other). Two things are
-  worth trying, from measuring mipmaps: four samples a pixel in the shader, and
-  a default font size of 32. The samples must each have an edge half a pixel
-  wide, not a whole one, which was worse than one sample. At 12 from 64 they
-  took the error from 5.3% to 2.5%, and in a second measurement, against a
-  finer reference, from 2.6% to 0.6% (over every pixel, not just the ink's). Then rasterising glyphs in parallel.
+- **8e. A look at quality**: thickening and a default font size of 32, both
+  decided above, from measuring and looking. Left as they are: one sample a
+  pixel, as four gained little that could be seen; and corners, whose rounding
+  shows plainly only in text drawn several times bigger than it was built, so
+  the answer is to build it bigger. Rasterising glyphs in parallel can wait
+  until a font is slow to build: the default takes 2.3 ms on a laptop (Ryzen 7
+  5800H), or 7.4 ms with it saving power at 1.4 GHz.
 
 ## The frame loop and gfx (text steps 6 and 7)
 

@@ -79,7 +79,7 @@ static void make_atlas_view(rc_image atlas)
 static void make_text(void)
 {
     static const rc_codepoint_range codepoints[] = {RC_CODEPOINTS_WINDOWS_1252};
-    rc_font_desc desc = {.size = 32.0f, .codepoints = RC_VIEW(codepoints)};
+    rc_font_desc desc = {.codepoints = RC_VIEW(codepoints)};
     rc_font_result built = rc_font_make(rc_font_roboto(), &desc, &app_arena, frame_arena);
 
     RC_PANIC(built.error == RC_FONT_ERROR_NONE);

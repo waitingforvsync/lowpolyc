@@ -8,9 +8,8 @@
 #include "richc/mstr.h"
 
 enum {
-    STATUS_BUILT_SIZE = 32,   // pixels per em: text is best built at 32 or more, and drawn smaller
-    STATUS_SIZE = 16,
-    STATUS_MARGIN = 12        // pixels
+    STATUS_SIZE = 16,     // pixels per em
+    STATUS_MARGIN = 12    // pixels
 };
 
 static const rc_gfx_color status_colour = {.r = 0.4f, .g = 0.4f, .b = 0.4f, .a = 1.0f};
@@ -20,7 +19,7 @@ status status_make(uint8_t format, rc_arena *arena, rc_arena scratch)
 {
     RC_ASSERT(!rc_arena_is_same(arena, &scratch));
 
-    rc_font_desc desc = {.size = STATUS_BUILT_SIZE};
+    rc_font_desc desc = {0};
     rc_font_result built = rc_font_make(rc_font_roboto(), &desc, arena, scratch);
 
     // The font is built in, so it can only fail if richc is broken
@@ -94,7 +93,7 @@ RC_TEST(status, sits_above_the_bottom_margin)
 {
     rc_arena arena = rc_arena_make_default();
     rc_arena scratch = rc_arena_make_default();
-    rc_font_desc desc = {.size = STATUS_BUILT_SIZE};
+    rc_font_desc desc = {0};
     rc_font font = rc_font_make(rc_font_roboto(), &desc, &arena, scratch).font;
 
     // A font that failed to build would pass what follows
@@ -103,7 +102,7 @@ RC_TEST(status, sits_above_the_bottom_margin)
     rc_vec2f origin = status_origin(&font, RC_STR("gap"), rc_vec2i_make(640, 480));
 
     RC_CHECK(origin.x, ==, 12.0f);
-    RC_CHECK(origin.y + font.descent * 0.5f, ==, 468.0f);
+    RC_CHECK(origin.y + font.descent * ((float)STATUS_SIZE / font.size), ==, 468.0f);
     rc_arena_release(&scratch);
     rc_arena_release(&arena);
 }

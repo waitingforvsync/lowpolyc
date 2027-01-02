@@ -50,16 +50,18 @@ static rc_vec2f rc_text_step(const rc_font *font, rc_vec2f offset, uint32_t code
 }
 
 
-// One of a glyph's quads, drawn from a pen at position, at scale.
-static rc_text_quad rc_text_quad_make(rc_font_quad quad, rc_vec2f position, float scale, rc_gfx_color color)
+// One of a glyph's quads, drawn where the pen is, at scale.
+static rc_text_quad rc_text_quad_make(rc_font_quad quad, const rc_text_pen *pen, float scale)
 {
+    rc_vec2f position = rc_vec2f_add(pen->origin, pen->offset);
     rc_vec2f min = rc_vec2f_scalar_mul(rc_box2f_min(quad.box), scale);
     rc_vec2f max = rc_vec2f_scalar_mul(rc_box2f_max(quad.box), scale);
 
     return (rc_text_quad) {
         .box = rc_box2f_make(rc_vec2f_add(position, min), rc_vec2f_add(position, max)),
         .texels = rc_box2f_make(rc_vec2f_from_vec2i(rc_box2i_min(quad.texels)), rc_vec2f_from_vec2i(rc_box2i_max(quad.texels))),
-        .color = color
+        .color = pen->color,
+        .thickening = pen->thickening
     };
 }
 
@@ -69,16 +71,17 @@ static void rc_text_append_glyph(rc_array_text_quad *quads, const rc_text_pen *p
                                  rc_arena *arena)
 {
     rc_view_font_quad parts = rc_font_quads(font, glyph);
-    rc_vec2f position = rc_vec2f_add(pen->origin, pen->offset);
 
     for (uint32_t i = 0; i < parts.num; i++) {
-        rc_array_text_quad_push(quads, rc_text_quad_make(rc_view_font_quad_get(parts, i), position, scale, pen->color), arena);
+        rc_array_text_quad_push(quads, rc_text_quad_make(rc_view_font_quad_get(parts, i), pen, scale), arena);
     }
 }
 
 
 void rc_text_append(rc_array_text_quad *quads, rc_text_pen *pen, const rc_font *font, rc_str text, rc_arena *arena)
 {
+    RC_ASSERT(pen->thickening >= 0.0f && pen->thickening <= 1.0f);
+
     if (font->glyphs.num == 0) {
         return;
     }

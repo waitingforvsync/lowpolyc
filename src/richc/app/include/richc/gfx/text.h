@@ -5,7 +5,7 @@
 // which holds the font's atlas on the GPU, draws all the quads at once.
 //
 //   // Once
-//   rc_font_desc desc = {.size = 32};
+//   rc_font_desc desc = {0};
 //   rc_font_result built = rc_font_make(rc_font_roboto(), &desc, &arena, scratch);
 //   rc_font font = built.font;
 //   rc_text_renderer renderer = rc_text_renderer_make(&font, built.atlas, view_format);
@@ -23,8 +23,12 @@
 // to whole ones, so text can be at any position and of any size.
 //
 // A glyph's edges are found from its distance field for the size it is drawn, so one font does for
-// many sizes. Build it at 32 pixels per em, or at the biggest size it will be drawn if that is
-// more: smaller, it loses little, but much bigger, its corners are seen to be rounded.
+// many sizes. Build it at 32 pixels per em, the default, or at the biggest size it will be drawn
+// if that is more: smaller, it loses little, but much bigger, its corners are seen to be rounded.
+//
+// Text blends in linear light, as everything should, but small text is nearly all edges, and a
+// pixel giving half the light of white looks much nearer white than black. So dark text on light
+// looks thin, and a pen's thickening makes up for it.
 
 #ifndef RC_GFX_TEXT_H_
 #define RC_GFX_TEXT_H_
@@ -39,6 +43,7 @@ typedef struct rc_text_quad {
     rc_box2f box;
     rc_box2f texels;
     rc_gfx_color color;
+    float thickening;
 } rc_text_quad;
 
 #define RC_ARRAY_TYPE rc_text_quad
@@ -46,13 +51,14 @@ typedef struct rc_text_quad {
 #include "richc/array.template.h"
 
 // What writes text, and where it has got to. Make one with an origin, a size and a colour, and
-// appending text moves it on, so that what is appended next carries on from there. Its size and
-// colour can be changed in between.
+// appending text moves it on, so that what is appended next carries on from there. Its size,
+// colour and thickening can be changed in between.
 typedef struct rc_text_pen {
     rc_vec2f origin;      // where the first line's baseline starts; the other lines start below it
     rc_vec2f offset;      // how far the pen is from the origin, on the baseline of its line
     float size;           // pixels per em, never negative; 0 is the size the font was built for
     rc_gfx_color color;   // linear, and not multiplied by its alpha; {0} can't be seen
+    float thickening;     // from 0, none, to 1, which suits black on white: see above
 } rc_text_pen;
 
 // Append the quads that draw text, which is UTF-8, in font, and move the pen past it. A newline

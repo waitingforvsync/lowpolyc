@@ -340,13 +340,13 @@ static bool is_at(const rc_arena *arena, rc_arena_mark mark)
 
 // ---- finding glyphs ----
 
-// A desc of zeros builds ASCII at 16 pixels per em, each character with a glyph of its own.
-RC_TEST_STEP(font, the_defaults_are_ascii_at_16, fix)
+// A desc of zeros builds ASCII at 32 pixels per em, each character with a glyph of its own.
+RC_TEST_STEP(font, the_defaults_are_ascii_at_32, fix)
 {
     rc_font font = build(rc_font_roboto(), (rc_font_desc) {0}, &fix->arena, fix->scratch).font;
 
-    RC_CHECK(font.size, ==, 16.0f);
-    RC_CHECK(font.spread, ==, 2.0f);
+    RC_CHECK(font.size, ==, 32.0f);
+    RC_CHECK(font.spread, ==, 4.0f);
     RC_CHECK(font.glyphs.num, ==, 97u);
     RC_CHECK(rc_font_find(&font, ' '), ==, 1u);
     RC_CHECK(rc_font_find(&font, '~'), ==, 95u);
@@ -830,7 +830,7 @@ RC_TEST_STEP(font, a_malformed_notdef_draws_nothing, fix)
     rc_font font = build(broken, (rc_font_desc) {0}, &fix->arena, fix->scratch).font;
 
     RC_CHECK(rc_font_quads(&font, 0).num, ==, 0u);
-    RC_CHECK(rc_view_font_glyph_get(font.glyphs, 0).advance, ==, (float)rc_ttf_advance(&ttf, 0) * 16.0f / (float)ttf.units_per_em);
+    RC_CHECK(rc_view_font_glyph_get(font.glyphs, 0).advance, ==, (float)rc_ttf_advance(&ttf, 0) * 32.0f / (float)ttf.units_per_em);
     RC_CHECK(rc_font_quads(&font, rc_font_find(&font, 'A')).num, ==, 1u);
 }
 
@@ -856,7 +856,7 @@ RC_TEST_STEP(font, the_atlas_is_the_smallest_that_fits, fix)
 // An atlas size asked for is the size used.
 RC_TEST_STEP(font, an_atlas_size_given_is_kept, fix)
 {
-    rc_font_desc desc = {.atlas_size = rc_vec2i_make(300, 200)};
+    rc_font_desc desc = {.size = 16.0f, .atlas_size = rc_vec2i_make(300, 200)};
     rc_font_result built = build(rc_font_roboto(), desc, &fix->arena, fix->scratch);
 
     RC_CHECK(built.font.atlas_size.x, ==, 300);

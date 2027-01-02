@@ -32,7 +32,7 @@
 #include "richc/math/box2f.h"
 
 enum {
-    RC_FONT_DEFAULT_SIZE = 16,       // pixels per em, the size of CSS's normal text
+    RC_FONT_DEFAULT_SIZE = 32,       // pixels per em, enough for sharp text at this size and below
     RC_FONT_DEFAULT_GAP = 2,         // texels between rectangles of the atlas
     RC_FONT_MAX_SIZE = 8192,         // pixels per em
     RC_FONT_MAX_ATLAS_SIZE = 4096,   // texels on each side, the most a texture in gfx can have

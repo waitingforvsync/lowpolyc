@@ -201,8 +201,8 @@ static float sampled(rc_image atlas, rc_vec2f at)
 }
 
 
-// How much of the pixel whose centre is at, which is in quad, the glyph covers. Stretched, a pixel
-// is as wide as the root mean square of its sides, in texels.
+// How much of the pixel whose centre is at, which is in quad, the glyph covers, thickened as quad
+// says. Stretched, a pixel is as wide as the root mean square of its sides, in texels.
 static float coverage(rc_font_result built, rc_text_quad quad, rc_vec2f at)
 {
     rc_vec2f box = rc_box2f_size(quad.box);
@@ -212,8 +212,9 @@ static float coverage(rc_font_result built, rc_text_quad quad, rc_vec2f at)
     rc_vec2f from_corner = rc_vec2f_component_mul(rc_vec2f_sub(at, rc_box2f_min(quad.box)), scale);
     float value = sampled(built.atlas, rc_vec2f_add(rc_box2f_min(quad.texels), from_corner));
     float distance = (value * 2.0f - 1.0f) * built.font.spread;
+    float covered = rc_min_f32(rc_max_f32(distance / texels_per_pixel + 0.5f, 0.0f), 1.0f);
 
-    return rc_min_f32(rc_max_f32(distance / texels_per_pixel + 0.5f, 0.0f), 1.0f);
+    return mix(covered, 1.0f - rc_pow_f32(1.0f - covered, 2.2f), quad.thickening);
 }
 
 
@@ -311,9 +312,9 @@ static rc_view_text_quad snap_corners(rc_view_text_quad quads, rc_arena *arena)
 
     for (uint32_t i = 0; i < quads.num; i++) {
         rc_text_quad quad = rc_view_text_quad_get(quads, i);
-        rc_box2f box = rc_box2f_make(snapped(rc_box2f_min(quad.box)), snapped(rc_box2f_max(quad.box)));
 
-        rc_array_text_quad_push(&moved, (rc_text_quad) {.box = box, .texels = quad.texels, .color = quad.color}, arena);
+        quad.box = rc_box2f_make(snapped(rc_box2f_min(quad.box)), snapped(rc_box2f_max(quad.box)));
+        rc_array_text_quad_push(&moved, quad, arena);
     }
 
     return moved.view;
@@ -348,6 +349,29 @@ RC_TEST_STEP(gfx_text, glyphs_at_the_fonts_own_size, fix)
 RC_TEST_STEP(gfx_text, glyphs_between_pixels, fix)
 {
     check_text(RC_STR("Rg"), rc_vec2f_make(8.25f, 40.5f), 32.0f, &fix->arena, fix->scratch);
+}
+
+
+// Thickened, a pixel that is barely covered counts as 2.2 times as much, so a renderer's rounding
+// does too.
+RC_TEST_STEP(gfx_text, thickened_glyphs, fix)
+{
+    static const float thickenings[] = {0.5f, 1.0f};
+    rc_font_result built = roboto(32.0f, &fix->arena, fix->scratch);
+    rc_text_renderer renderer = renderer_of(built, RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM);
+    rc_array_text_quad quads = rc_array_text_quad_make(16, &fix->arena);
+    rc_text_pen pen = {.origin = {4.0f, 28.0f}, .size = 32.0f, .color = faint_orange};
+
+    for (uint32_t i = 0; i < RC_COUNT(thickenings); i++) {
+        pen.thickening = thickenings[i];
+        rc_text_append(&quads, &pen, &built.font, RC_STR("Rg\n"), &fix->arena);
+    }
+
+    rc_view_text_quad moved = snap_corners(quads.view, &fix->arena);
+    picture *expected = picture_make(&fix->arena);
+
+    paint(expected, built, moved);
+    check_picture(drawn(&renderer, moved, &fix->arena), expected, &built.font, 2.2f);
 }
 
 
@@ -396,6 +420,35 @@ RC_TEST_STEP(gfx_text, text_blends_in_linear_through_an_srgb_view, fix)
 
     draw(&renderer, (rc_view_text_quad) RC_VIEW(quads), SIZE, RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM_SRGB, true);
     check_close(pixel(rc_gfx_read_surface(&fix->arena), 16, 16), rc_vec4f_make(188.0f, 188.0f, 188.0f, 255.0f));
+}
+
+
+// What a pixel over half covered by black looks like on white, blending in linear. In an atlas of
+// 128 every pixel is just inside an outline, and 0.516 covered. That leaves 0.484 of the light,
+// which sRGB holds as 185, and not as 0.484 of white, 123. Wholly thickened it is nearly that, as
+// near as a power of 2.2 comes to sRGB's curve; half thickened is half way between, in light.
+RC_TEST_STEP(gfx_text, thickening_makes_half_covered_look_it, fix)
+{
+    uint8_t format = RC_GFX_TEXTURE_FORMAT_RGBA8_UNORM_SRGB;
+    rc_text_renderer paper = renderer_of(plain_font(255, &fix->arena), format);
+    rc_text_renderer edges = renderer_of(plain_font(128, &fix->arena), format);
+    rc_text_quad sheet[] = {square(0.0f, 0.0f, 64.0f, (rc_gfx_color) {1.0f, 1.0f, 1.0f, 1.0f})};
+    rc_text_quad halves[] = {
+        square(0.0f, 0.0f, 32.0f, (rc_gfx_color) {0.0f, 0.0f, 0.0f, 1.0f}),
+        square(32.0f, 0.0f, 32.0f, (rc_gfx_color) {0.0f, 0.0f, 0.0f, 1.0f}),
+        square(0.0f, 32.0f, 32.0f, (rc_gfx_color) {0.0f, 0.0f, 0.0f, 1.0f})
+    };
+
+    halves[1].thickening = 1.0f;
+    halves[2].thickening = 0.5f;
+    draw(&paper, (rc_view_text_quad) RC_VIEW(sheet), SIZE, format, true);
+    draw(&edges, (rc_view_text_quad) RC_VIEW(halves), SIZE, format, false);
+
+    rc_image image = rc_gfx_read_surface(&fix->arena);
+
+    check_close(pixel(image, 16, 16), rc_vec4f_make(185.0f, 185.0f, 185.0f, 255.0f));
+    check_close(pixel(image, 48, 16), rc_vec4f_make(124.0f, 124.0f, 124.0f, 255.0f));
+    check_close(pixel(image, 16, 48), rc_vec4f_make(158.0f, 158.0f, 158.0f, 255.0f));
 }
 
 

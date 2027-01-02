@@ -105,7 +105,11 @@ static bool is_same_quad(rc_text_quad a, rc_text_quad b)
         return false;
     }
 
-    return a.color.r == b.color.r && a.color.g == b.color.g && a.color.b == b.color.b && a.color.a == b.color.a;
+    if (a.color.r != b.color.r || a.color.g != b.color.g || a.color.b != b.color.b || a.color.a != b.color.a) {
+        return false;
+    }
+
+    return a.thickening == b.thickening;
 }
 
 
@@ -305,8 +309,8 @@ RC_TEST_STEP(text, strings_carry_on_from_each_other, fix)
 }
 
 
-// A pen's size and colour can change along a line: the baseline stays, what was written is left as
-// it was, and a newline goes down by the size the pen has then.
+// A pen's size, colour and thickening can change along a line: the baseline stays, what was written
+// is left as it was, and a newline goes down by the size the pen has then.
 RC_TEST_STEP(text, a_pen_can_change_along_a_line, fix)
 {
     rc_array_text_quad quads = {0};
@@ -315,6 +319,7 @@ RC_TEST_STEP(text, a_pen_can_change_along_a_line, fix)
     rc_text_append(&quads, &pen, &fix->font, RC_STR("H"), &fix->arena);
     pen.size = 64.0f;
     pen.color = blue;
+    pen.thickening = 0.75f;
     rc_text_append(&quads, &pen, &fix->font, RC_STR("H\n"), &fix->arena);
 
     rc_text_quad small = rc_array_text_quad_get(&quads, 0);
@@ -327,6 +332,8 @@ RC_TEST_STEP(text, a_pen_can_change_along_a_line, fix)
     RC_CHECK(small.color.r, ==, 1.0f);
     RC_CHECK(big.color.b, ==, 1.0f);
     RC_CHECK(big.color.a, ==, 0.5f);
+    RC_CHECK(small.thickening, ==, 0.0f);
+    RC_CHECK(big.thickening, ==, 0.75f);
     RC_CHECK(pen.offset.x, ==, 0.0f);
     RC_CHECK(pen.offset.y, ==, line_height(&fix->font) * 2.0f);
 }
